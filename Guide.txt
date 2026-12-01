@@ -1,0 +1,155 @@
+AutoKit V2 - the guide
+======================
+AutoKit clicks, presses keys, finds things on the screen and runs macros for you - in
+games and in any app. Everything is in one window, and every tool also has a hotkey
+that works from any window, games too.
+
+Made by TheEternalCoder - https://github.com/TheEternalCoder/AutoKit
+Free for non-commercial use, with credit (CC BY-NC-SA 4.0): see LICENSE.txt.
+
+There are two versions:
+  AutoKit V2         this one: every tool, the macro language, the Detector ...
+  AutoKit V1 basic   the basic one: AutoClicker, AutoPress, AntiKickAFK and Screen
+                     Finder in small windows (its own download)
+Each one comes as an app (one .exe file: just run it) and as source code (this folder).
+
+
+THE APP (AutoKit_V2_App.exe)
+------------------------------
+ Nothing to install: double-click it. Needs Windows 10 or 11 and Microsoft Edge (both
+ come with Windows). Windows may say "Windows protected your PC" the first time,
+ because the app is not signed (signing costs money every year): click "More info",
+ then "Run anyway".
+
+
+FROM THE SOURCE CODE (this folder) - install once
+-------------------------------------------------
+ 1. Python 3.10 or newer from python.org (AutoKit is tested with 3.14). When you
+    install it, tick "Add python.exe to PATH".
+ 2. In a terminal, in this folder:   pip install -r requirements.txt
+ Build App.bat makes AutoKit_V2_App.exe from this folder (with PyInstaller), and checks it.
+
+
+START
+-----
+ Run AutoKit.bat     starts AutoKit (no terminal window stays open)
+ AutoKit.pyw         the same, with a double-click
+ Run SelfTest.bat    tests AutoKit on your PC with the real mouse and keyboard (about 7
+                     minutes; do not touch the mouse or keyboard). The report is saved
+                     in data/selftest_web_report.zip.
+ Build App.bat       makes AutoKit_V2_App.exe (one file to share), and checks it
+ The first start shows a short tour. Settings > About > "Show the tour again".
+
+
+THE TOOLS (the sidebar)
+---------
+ Home           what runs, a switch for every tool, your stats and the last runs
+ AutoClicker    clicks: left / right / middle / left + right, single, double or triple, at
+                the mouse, at a fixed spot or at a list of points, random variation in the
+                time and the spot, bursts, hold mode, stop after N clicks or a time
+ Macro          write the steps as simple code, or record them; 8 ready examples
+                (Anti-AFK, fishing with a sound, speedrun splits ...); test mode; pause
+                and step line by line
+ AutoPress      presses up to 20 keys or combos in order, each with its own hold and
+                wait time; game mode (scan codes) for games that ignore normal keys
+ Screen Finder  finds a picture or a color on the screen and clicks it, presses a key,
+                moves the mouse there (smooth or teleport, or "until it touches" for FPS)
+ Screen Info    the mouse position and the color under it, live; your screens
+ Detector       "when this happens, do that": 19 things to watch for (a picture, a
+                color, a sound, a window, a key, a time, a program, a new file, the
+                clipboard, the internet, the CPU, the battery, the app itself ...) and 11
+                things to do
+ Timing         a stopwatch (laps, history), a timer, and screen overlays that stay on
+                top of games (they show the time, the tools, your macro's values ...)
+ Image Library  the pictures that Screen Finder, the Detector and macros look for
+
+
+HOTKEYS (from any window; change any of them in Settings > Hotkeys)
+-------
+ F6  AutoClicker        F7  AutoPress          F3  Screen Finder
+ F4  Macro              F2  record a macro     F10 pause a macro / go on
+ F11 Detector           F9  pick a spot or a color
+ F8  stopwatch start / pause   (Shift+F8 a lap, Ctrl+F8 reset)
+ Esc stop everything (the emergency stop)
+
+
+THE MACRO LANGUAGE
+------------------
+ The Macro page's "Language .txt" button saves the whole language as a text file where
+ you choose: the rules, every command with an example, the examples and the key names.
+ Read it, or give it to an AI with what you want, and it can write the macro for you.
+ A taste:
+     loop:
+         Spot = WaitForImage("Play button", 10s)
+         if Spot:
+             MoveMouse(Spot)
+             LeftClick()
+         end
+         Wait(Random(800, 1500))
+     end
+
+
+SETTINGS
+--------
+ Appearance   6 themes (Dark, Midnight, Nord, Light, Sand, Same as Windows), 7 accent
+              colors, the tray icon, the first-run tour
+ Screens      "the whole screen" = the main screen or all screens (for searches with
+              no area)
+ Hotkeys      every hotkey in one list: change, clear, or put back
+ Configure keys   rename keys, add keys the app does not know, game mode per key
+
+
+YOUR DATA
+---------
+ Everything you make is kept in one folder: settings, macros and profiles, pictures,
+ recorded sounds, stats, the stopwatch history, logs. Settings > About shows where, and
+ its "Open the data folder" button opens it.
+   The app (.exe):       AppData\Roaming\AutoKit   (type %APPDATA%\AutoKit in Explorer)
+   The source code:      the "data" folder in this folder
+ * To update the app: just use the new .exe - your data stays where it is.
+ * To update the source code: extract the new version, then copy your old "data" folder
+   into it.
+ * To start fresh: delete that folder.
+ * If something goes wrong, the details are in its logs/app.log.
+
+
+IF SOMETHING DOES NOT WORK
+--------------------------
+ * A game ignores the keys: switch on game mode for the key (AutoPress, or Settings >
+   Configure keys). Some games also need AutoKit to run as administrator.
+ * A game ignores the mouse moving: use "Smooth" moves, or "By pixels (FPS)" for FPS games.
+ * The microphone or a recorded sound does not work: pip install soundcard
+ * Windows or an antivirus warns about the .exe: it is not signed, and it uses the
+   keyboard and mouse like any auto clicker does. The source code is all here to read;
+   or run AutoKit from the source code instead.
+ * Run SelfTest.bat and look at the report: it says what failed and why.
+
+
+FAIR PLAY
+---------
+ Many online games do not allow auto clickers and macros, and can ban an account for
+ them. Use AutoKit where it is allowed (single-player games, your own games, work and
+ everyday tasks). You are responsible for how you use it.
+
+
+FOLDERS
+-------
+ core/      the engine: settings, hotkeys, keys, inputs, the screen (vision), sound,
+            the tools' engines, and macro/ (the macro language)
+ webapp/    the Python side of the window: the controller, the tools, the Detector,
+            Timing, the tray, the local connection to the page
+ webui/     the window itself: HTML, CSS and JavaScript, and the icon
+ screenshots/  the pictures on the project page (README.md)
+ selfcheck.py  the check of the .exe ("Build App.bat" runs it)
+ The history of version 2, stage by stage: CHANGES.txt
+
+
+LICENSE AND CREDIT
+------------------
+ AutoKit is made by TheEternalCoder and shared under CC BY-NC-SA 4.0 (LICENSE.txt):
+ you may use it, share it and change it, and make your own app from it, if you
+ * give credit: "Based on AutoKit by TheEternalCoder", with a link to the project
+   (in your app, for example on its About page, and in its description),
+ * do not sell it or use it to make money (that needs TheEternalCoder's permission:
+   ask on the project page, in "Issues"),
+ * share your version under the same license.

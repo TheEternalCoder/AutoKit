@@ -1,0 +1,109 @@
+<p align="center">
+  <img src="webui/icon.png" width="96" alt="AutoKit icon">
+</p>
+
+<h1 align="center">AutoKit</h1>
+
+<p align="center">
+  <b>A free toolkit for Windows that clicks, presses keys, watches the screen and runs macros for you.</b><br>
+  For games and for any app. Every tool also has a hotkey that works from any window.
+</p>
+
+<p align="center">
+  Made by <a href="https://github.com/TheEternalCoder">TheEternalCoder</a> ·
+  Free for non-commercial use (<a href="LICENSE.txt">CC BY-NC-SA 4.0</a>)
+</p>
+
+<p align="center"><img src="screenshots/home.png" width="820" alt="AutoKit V2: the Home page"></p>
+
+## Download
+
+| | The app (just run it) | The source code (Python) |
+|---|---|---|
+| **AutoKit V2** (newest, every tool) | [AutoKit_V2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/latest/download/AutoKit_V2_App.exe) | [AutoKit_V2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/latest/download/AutoKit_V2_Source.zip) |
+| **AutoKit V1 basic** (small and simple) | [AutoKit_V1_Basic_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/latest/download/AutoKit_V1_Basic_App.exe) | [AutoKit_V1_Basic_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/latest/download/AutoKit_V1_Basic_Source.zip) |
+
+Needs **Windows 10 or 11**. The app is one file: download it and double-click it. Nothing to install.
+
+> **"Windows protected your PC"?** The app is not signed (signing costs money every year), so
+> Windows does not know it yet. Click **More info**, then **Run anyway**. Some antivirus programs
+> also warn about auto clickers, because they control the mouse and keyboard. All the code is
+> here to read, and you can run AutoKit from the source code instead.
+
+## What AutoKit V2 does
+
+| Tool | What it does | Hotkey |
+|---|---|---|
+| **AutoClicker** | Left, right, middle or both buttons; single, double or triple; at the mouse, at a fixed spot or a list of points; random timing and spot; bursts; hold mode | F6 |
+| **Macro** | Write the steps as simple code, or record them with the mouse and keyboard. 8 ready examples, a test mode, pause and step line by line | F4, record F2 |
+| **AutoPress** | Presses up to 20 keys or combos in order, each with its own timing; game mode for games that ignore normal keys | F7 |
+| **Screen Finder** | Finds a picture or a color on the screen, then clicks it, presses a key or moves the mouse there | F3 |
+| **Screen Info** | The mouse position and the color under it, live | F9 copies |
+| **Detector** | "When this happens, do that": a picture, a color, a sound, a window, a key, a time, a program, a new file, the clipboard ... | F11 |
+| **Timing** | A stopwatch with laps, a timer, and overlays that stay on top of games | F8 |
+| **Image Library** | The pictures that Screen Finder, the Detector and macros look for | |
+
+**Esc stops everything**, from any window. Every hotkey can be changed in Settings.
+Also: 6 themes and 7 accent colors, a tray icon, stats and recent runs, profiles, a first-run tour, and a
+self-test that checks the whole app on your own PC with the real mouse and keyboard.
+
+<p align="center">
+  <img src="screenshots/macro.png" width="49%" alt="The Macro page">
+  <img src="screenshots/autoclicker.png" width="49%" alt="The AutoClicker page">
+</p>
+<p align="center">
+  <img src="screenshots/detector.png" width="49%" alt="The Detector page">
+  <img src="screenshots/settings.png" width="49%" alt="Settings: themes and hotkeys">
+</p>
+
+### The macro language
+
+Simple enough to read like a list of steps:
+
+```
+loop:
+    Spot = WaitForImage("Play button", 10s)
+    if Spot:
+        MoveMouse(Spot)
+        LeftClick()
+    end
+    Wait(Random(800, 1500))
+end
+```
+
+The Macro page's **Language .txt** button saves the whole language (every command with an example, the
+rules and the ready examples) as one text file. Read it yourself, or give it to an AI and tell it what you want.
+
+## AutoKit V1 basic
+
+The first version: AutoClicker, AutoPress, AntiKickAFK and Screen Finder, each in its own small window.
+Fewer options, very simple to use. Hotkeys: F6 AutoClicker, F7 AutoPress, F8 AntiKickAFK, F3 Screen Finder,
+F9 picks a spot, Esc stops everything.
+
+## Run it from the source code
+
+1. Install [Python](https://www.python.org/downloads/) 3.10 or newer (tick **"Add python.exe to PATH"**).
+2. Download and extract the source code, then in that folder: `pip install -r requirements.txt`
+3. Double-click **Run AutoKit.bat**.
+
+More in [Guide.txt](Guide.txt). **Build App.bat** makes the .exe yourself (with PyInstaller) and checks it.
+**Run SelfTest.bat** tests everything on your PC (do not touch the mouse or keyboard while it runs).
+
+## Fair play
+
+Many online games do not allow auto clickers and macros, and can ban an account for them. Use AutoKit where
+it is allowed: single-player games, your own games, work and everyday tasks. You are responsible for how you use it.
+
+## License and credit
+
+AutoKit is made by **TheEternalCoder** and shared under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) (see [LICENSE.txt](LICENSE.txt)).
+
+- ✅ Use it, share it, change it, and make your own free app from it.
+- ✅ Give credit, in your app (for example on its About page) and in its description:
+  **"Based on AutoKit by TheEternalCoder"** with a link to this page.
+- ✅ Share your version under the same license.
+- ❌ Do not sell it or use it to make money without permission.
+  To ask, open an [Issue](https://github.com/TheEternalCoder/AutoKit/issues).
+
+Bugs and ideas are welcome in [Issues](https://github.com/TheEternalCoder/AutoKit/issues) too.

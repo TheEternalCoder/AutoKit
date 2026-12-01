@@ -1,0 +1,446 @@
+"""Everything the Detector engine needs from the outside world: the screen, sounds,
+windows, the computer, and the actions (tools, stopwatch, keys, clicks, macros ...).
+The engine (core/engines/detector.py) runs on its own thread; actions that touch the app
+(tools, the stopwatch, messages) are handed to the app's thread."""
+from __future__ import annotations
+
+import socket
+import sys
+import threading
+import time
+
+from core import paths
+from core.engines.detector import ACTIONS, RuleError
+
+IS_WINDOWS = sys.platform == "win32"
+NEEDS_LIBS = "Watching the screen needs: pip install opencv-python numpy mss"
+TOOL_NAMES = {"autoclicker": "AutoClicker", "autopress": "AutoPress", "macro": "Macro", "screenfinder": "Screen Finder"}
+
+
+class _Nothing:
+    """Stands for a sound meter or listener while the rules are only checked."""
+    def close(self):
+        pass
+
+
+class DetectorEnv:
+    def __init__(self, ctl, stop_event, checking: bool = False):
+        self.ctl = ctl
+        self.stop = stop_event
+        self.checking = checking         # only checking the rules before the start: open nothing
+        self._grabber = None
+        self._keys_wanted: set = set()
+        self._keys_seen: set = set()
+        self._key_lock = threading.Lock()
+        self._app_queues: list = []
+        self._cpu_last = None
+        self._online = (-1e9, True)        # (when it was checked, online?) - see online()
+        self._net_busy = False
+        self._desk = None
+        self.all_rules: list = []
+
+    # -- start / end ---------------------------------------------------------------------------
+    def started(self, rules) -> None:
+        self.all_rules = list(rules)      # (how often each one fired: DetectorFired in a macro)
+        if self._keys_wanted:
+            self.ctl.hotkeys.set_observer(self._on_combo)
+
+    def finished(self) -> None:
+        if self._keys_wanted:
+            hk = self.ctl.hotkeys
+            now = getattr(hk, "_observer", getattr(hk, "observer", None))
+            if now is None or now == self._on_combo:     # not one a newer run has set
+                hk.set_observer(None)
+        if self._grabber is not None:
+            try:
+                self._grabber.__exit__(None, None, None)
+            except Exception:
+                pass
+            self._grabber = None
+
+    def wall(self) -> float:
+        return time.time()
+
+    # -- the screen ----------------------------------------------------------------------------
+    def _vision(self):
+        try:
+            from core import vision
+            return vision
+        except ImportError:
+            raise RuleError(NEEDS_LIBS) from None
+
+    def picture(self, key, rule):
+        vision = self._vision()
+        item = self.ctl.library.resolve(key)
+        if item is None:
+            raise RuleError(f'"{rule}": the picture "{key}" is not in the Image Library.')
+        try:
+            bgr, alpha = vision.load_template(self.ctl.library.path(item))
+            return vision.make_variants(bgr, alpha, [100.0], [0.0], 100_000, 100_000)
+        except ValueError as exc:
+            raise RuleError(f'"{rule}": the picture "{item["name"]}" cannot be used: {exc}') from None
+
+    def _grab_obj(self):
+        if self._grabber is None:
+            vision = self._vision()
+            self._grabber = vision.ScreenGrabber().__enter__()
+        return self._grabber
+
+    def main_box(self) -> dict:
+        obj = self._grab_obj()
+        return obj.screen_box() if hasattr(obj, "screen_box") else obj.main_box()
+
+    def grab(self, box):
+        return self._grab_obj().grab(box)
+
+    def find_image(self, shot, variants, accuracy):
+        return self._vision().find_image(shot, variants, accuracy, self.stop)
+
+    def find_color(self, shot, rgb, tol):
+        return self._vision().find_pixel(shot, (rgb[2], rgb[1], rgb[0]), tol)
+
+    def pixel(self, x, y):
+        try:
+            shot = self.grab({"left": int(x), "top": int(y), "width": 1, "height": 1})
+            b, g, r = (int(v) for v in shot[0, 0][:3])
+            return r, g, b
+        except RuleError:
+            raise
+        except Exception:
+            return None
+
+    @staticmethod
+    def small_grey(shot):
+        import cv2
+        h, w = shot.shape[:2]
+        scale = min(1.0, 200.0 / max(w, h))
+        small = cv2.resize(shot, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+
+    @staticmethod
+    def changed_part(a, b) -> float:
+        import cv2
+        import numpy as np
+        return float(np.count_nonzero(cv2.absdiff(a, b) > 24)) / a.size
+
+    # -- sound ---------------------------------------------------------------------------------
+    def sound_meter(self, mic, rule):
+        from core import sound
+        try:
+            if self.checking:
+                if mic:
+                    sound._soundcard()
+                elif not IS_WINDOWS:
+                    raise sound.SoundError("Listening to the computer's sound works on Windows only.")
+                return _Nothing()
+            return sound.MicMeter() if mic else sound.OutputMeter()
+        except sound.SoundError as exc:
+            raise RuleError(f'"{rule}": {exc}') from None
+
+    def sound_listener(self, name, rule):
+        from core import sound
+        import numpy as np
+        path = paths.sub_dir("sounds") / f"{name}.npy"
+        if not path.is_file():
+            raise RuleError(f'"{rule}": the recorded sound "{name}" is missing. Record it again.')
+        try:
+            if self.checking:
+                sound._soundcard()
+                return _Nothing()
+            return sound.Listener(np.load(path))
+        except sound.SoundError as exc:
+            raise RuleError(f'"{rule}": {exc}') from None
+
+    # -- windows, you, the computer -------------------------------------------------------------------
+    def _desktop(self):
+        if self._desk is None:
+            from core.winutil import Desktop
+            self._desk = Desktop()
+        return self._desk
+
+    def window_exists(self, text) -> bool:
+        return self._desktop().exists(text)
+
+    def active_title(self) -> str:
+        return self._desktop().active_title() or ""
+
+    def idle_seconds(self) -> float:
+        if not IS_WINDOWS:
+            return 0.0
+        import ctypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+        info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+        ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info))
+        now = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+        return ((now - info.dwTime) & 0xFFFFFFFF) / 1000.0
+
+    def watch_key(self, combo, rule) -> str:
+        from core.hotkeys import normalize_combo
+        c = normalize_combo(str(combo))
+        if not c:
+            raise RuleError(f'"{rule}": choose the key.')
+        self._keys_wanted.add(c)
+        return c
+
+    def _on_combo(self, combo) -> None:          # the keyboard hook's thread
+        if combo in self._keys_wanted:
+            with self._key_lock:
+                self._keys_seen.add(combo)
+
+    def key_pressed(self, combo) -> bool:
+        with self._key_lock:
+            if combo in self._keys_seen:
+                self._keys_seen.discard(combo)
+                return True
+        return False
+
+    @staticmethod
+    def process_names() -> set:
+        if not IS_WINDOWS:
+            return set()
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD),
+                        ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                        ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+        k = ctypes.windll.kernel32
+        k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        snap = k.CreateToolhelp32Snapshot(0x2, 0)
+        names = set()
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return names
+        try:
+            e = PROCESSENTRY32W()
+            e.dwSize = ctypes.sizeof(e)
+            ok = k.Process32FirstW(snap, ctypes.byref(e))
+            while ok:
+                names.add(e.szExeFile.lower())
+                ok = k.Process32NextW(snap, ctypes.byref(e))
+        finally:
+            k.CloseHandle(snap)
+        return names
+
+    @staticmethod
+    def clipboard_seq() -> int:
+        if not IS_WINDOWS:
+            return 0
+        import ctypes
+        return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+
+    def clipboard_text(self) -> str:
+        try:
+            return self._desktop().get_clipboard() or ""
+        except Exception:
+            return ""
+
+    def online(self) -> bool:
+        """The last answer (a check never holds up the other detectors: it runs on its own
+        thread, at most every 4 s)."""
+        checked, value = self._online
+        if not self._net_busy and time.monotonic() - checked > 4:
+            self._net_busy = True
+            threading.Thread(target=self._check_online, name="detector-net", daemon=True).start()
+        return value
+
+    def _check_online(self) -> None:
+        value = False
+        for host in ("1.1.1.1", "8.8.8.8", "9.9.9.9"):
+            try:
+                socket.create_connection((host, 53), timeout=2).close()
+                value = True
+                break
+            except OSError:
+                continue
+        self._online = (time.monotonic(), value)
+        self._net_busy = False
+
+    def cpu_percent(self) -> float:
+        if not IS_WINDOWS:
+            return 0.0
+        import ctypes
+        from ctypes import wintypes
+        idle, kern, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+        ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user))
+        val = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime  # noqa: E731
+        now = (val(idle), val(kern), val(user))
+        last, self._cpu_last = self._cpu_last, now
+        if last is None:
+            return 0.0
+        d_idle, d_kern, d_user = (a - b for a, b in zip(now, last))
+        total = d_kern + d_user                  # kernel time includes the idle time
+        return 0.0 if total <= 0 else max(0.0, min(100.0, (total - d_idle) * 100.0 / total))
+
+    @staticmethod
+    def battery():
+        if not IS_WINDOWS:
+            return None
+        import ctypes
+
+        class SPS(ctypes.Structure):
+            _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte), ("BatteryLifePercent", ctypes.c_ubyte),
+                        ("SystemStatusFlag", ctypes.c_ubyte), ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+        s = SPS()
+        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)) or s.BatteryFlag == 128 or s.BatteryLifePercent == 255:
+            return None                          # no battery
+        return int(s.BatteryLifePercent), s.ACLineStatus == 1
+
+    # -- this app's own events -----------------------------------------------------------------------
+    def app_events(self, rule) -> list:
+        q: list = []
+        self._app_queues.append(q)
+        return q
+
+    def app_event(self, kind: str, tool=None) -> None:      # any thread
+        for q in self._app_queues:
+            q.append((kind, tool))
+            del q[:-50]
+
+    # -- actions -------------------------------------------------------------------------------------
+    def check_action(self, a: dict, rule: str) -> None:
+        kind = a.get("type")
+        if kind == "key":
+            from core import keys
+            try:
+                keys.keys_from_combo(str(a.get("key") or ""))
+            except ValueError as exc:
+                raise RuleError(f'"{rule}": Press a key: {exc}.') from None
+        elif kind == "click" and a.get("where") == "at a point":
+            p = a.get("point")
+            if not (isinstance(p, (list, tuple)) and len(p) == 2):
+                raise RuleError(f'"{rule}": Click: pick the point first.')
+        elif kind == "tool" and a.get("tool") not in TOOL_NAMES:
+            raise RuleError(f'"{rule}": choose the tool to start or stop.')
+        elif kind == "macro":
+            from core.macro.checker import check
+            errors = [p for p in check(str(a.get("code") or ""), self.ctl.screen, self.ctl.library.names(), tips=False)
+                      if p.level == "error"]
+            if errors:
+                raise RuleError(f'"{rule}": the macro code, line {errors[0].line}: {errors[0].text}')
+
+    def _app(self, fn, *args) -> None:
+        self.ctl.loop.call(fn, *args)
+
+    def run_actions(self, rule, io, stop, report):
+        spot = rule.trigger.spot
+        for a in rule.actions:
+            if stop.is_set():
+                return None
+            kind = a.get("type")
+            try:
+                if kind == "notify":
+                    text = str(a.get("text") or "{rule}").replace("{rule}", rule.name)
+                    text = text.replace("{detail}", rule.trigger.detail or "")
+                    self._app(self._notify, text, a.get("sound", "Chime"), a.get("flash", "yes") == "yes")
+                elif kind == "tool":
+                    self._app(self._tool, a.get("tool"), a.get("do", "Start"))
+                elif kind == "key":
+                    io.press_combo(str(a["key"]), max(0, float(a.get("hold", 30) or 0)) / 1000.0, stop)
+                elif kind == "type":
+                    io.type_text(str(a.get("text") or ""), None, stop)
+                elif kind == "click":
+                    where = a.get("where", "where it was found")
+                    target = spot if where == "where it was found" else (
+                        tuple(a["point"]) if where == "at a point" else None)
+                    if where == "where it was found" and spot is None:
+                        report.log(0, f"           {rule.name}: nothing was found to click on")
+                        continue
+                    if target is not None:
+                        if a.get("move") == "smooth":
+                            self._glide(io, target, stop)
+                        else:
+                            io.move_to(*target)
+                    io.click(a.get("button", "left"), 0.0, stop)
+                elif kind == "macro":
+                    self._macro(str(a.get("code") or ""), io, stop, report, rule.name)
+                elif kind == "stopwatch":
+                    self._app(self._stopwatch, a.get("do", "start"))
+                elif kind == "timer":
+                    self._app(self._timer, a.get("do", "start"))
+                elif kind == "screenshot":
+                    self._screenshot(report, rule.name)
+                elif kind == "wait":
+                    from core import clock
+                    if clock.wait_or_stop(stop, max(1, float(a.get("ms", 500) or 500)) / 1000.0):
+                        return None
+                elif kind == "stop":
+                    what = a.get("what", "this detector")
+                    if what == "everything (like Esc)":
+                        self._app(self.ctl.emergency_stop)
+                        return "stop_all_rules"
+                    return "stop_all_rules" if what == "all detectors" else "stop_rule"
+            except Exception as exc:
+                report.log(0, f"           {rule.name}: {ACTIONS.get(kind, {}).get('name', kind)} failed: {exc}")
+        return None
+
+    @staticmethod
+    def _glide(io, target, stop, speed=2500.0) -> None:
+        from core import clock
+        x0, y0 = io.position()
+        dist = max(abs(target[0] - x0), abs(target[1] - y0))
+        steps = max(1, int(dist / 25))
+        for i in range(1, steps + 1):
+            if stop.is_set():
+                return
+            io.move_to(round(x0 + (target[0] - x0) * i / steps), round(y0 + (target[1] - y0) * i / steps))
+            clock.wait_or_stop(stop, dist / speed / steps)
+
+    def _notify(self, text, sound, flash) -> None:
+        self.ctl.toast("🔔 " + text, "info", 6000)
+        self.ctl.timing.play(sound)
+        if flash:
+            self.ctl.timing.hud_flash("🔔 " + text)
+
+    def _tool(self, tool_id, do) -> None:
+        tool = self.ctl.tools.get(tool_id)
+        if tool is None:
+            return
+        running = tool.runner.running
+        if do == "Stop" or (do == "Start or stop" and running):
+            if running:
+                tool.stop()
+        elif not running:
+            r = tool.start()
+            if not r.get("ok"):
+                self.ctl.toast(f"Detector: {TOOL_NAMES.get(tool_id, tool_id)} could not start: {r.get('message')}", "error", 6000)
+
+    def _stopwatch(self, do) -> None:
+        t = self.ctl.timing
+        if do == "start" and not t.sw_running or do == "pause" and t.sw_running or do == "start or pause":
+            t.sw_toggle()
+        elif do == "lap":
+            t.sw_lap()
+        elif do == "reset":
+            t.sw_reset()
+
+    def _timer(self, do) -> None:
+        t = self.ctl.timing
+        if do == "start" and not t.tm_running or do == "pause" and t.tm_running:
+            t.timer_toggle()
+        elif do == "reset":
+            t.timer_reset()
+
+    def _macro(self, code, io, stop, report, name) -> None:
+        from core.macro.runtime import run_macro
+
+        class Rep:                               # the macro's Log lines go to the Detector's log
+            def log(self_, line, text):
+                report.log(0, f"           {name}: {text}")
+
+            def __getattr__(self_, n):
+                return lambda *a, **k: None
+        from .macrolink import MacroLink
+        run_macro({"source": code, "repeat": "once", "screen": self.ctl.screen,
+                   "images": self.ctl.library.paths_by_key(), "app": MacroLink(self.ctl)}, stop, io, Rep())
+
+    def _screenshot(self, report, name) -> None:
+        from core.vision import new_mss, save_png
+        folder = paths.sub_dir("screenshots")
+        path = folder / time.strftime("detector %Y-%m-%d %H-%M-%S.png")
+        with new_mss() as m:
+            save_png(m.grab(m.monitors[0]), path)
+        report.log(0, f"           {name}: saved {path.name}")

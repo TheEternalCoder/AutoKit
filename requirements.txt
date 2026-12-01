@@ -1,0 +1,12 @@
+# AutoKit 2.0 - install with:  pip install -r requirements.txt
+pynput>=1.7
+pillow>=10.0
+opencv-python
+numpy
+mss
+# the Detector: the microphone and recorded sounds (about 1 MB)
+soundcard
+
+# optional: pywebview draws the window itself (it needs pythonnet, which does not work on
+# every Python version). Without it, AutoKit opens in Microsoft Edge's app mode (the same look).
+#   pip install pywebview pythonnet

@@ -1,0 +1,285 @@
+"""The connection between the page (JavaScript) and Python.
+
+Page -> Python: the page calls `pywebview.api.<name>(...)`; pywebview runs the method of
+the same name on `Api`, on one of its own threads. Every method that touches app state
+hands the work to the app thread (loop.call), so nothing needs locks.
+
+Python -> page: `Pusher.push(message)` from any thread. Messages are collected and sent
+in one batch at most every 30 ms (`bat.receive([...])` in the page), so a fast macro
+that logs thousands of lines cannot flood the window. When nothing happens, the
+sending thread sleeps: no CPU.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+
+log = logging.getLogger(__name__)
+BATCH_GAP = 0.03  # seconds between two sends to the page
+
+
+class Pusher:
+    def __init__(self, send=None):
+        self._send = send          # function(js_code) - set when the window exists
+        self._queue: list = []
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._last = 0.0
+        self._alive = True
+        self._thread = threading.Thread(target=self._run, name="page-pusher", daemon=True)
+        self._thread.start()
+
+    def connect(self, send, raw: bool = False) -> None:
+        """send(text): with raw=True it gets the JSON of the batch (the local-server mode),
+        otherwise a line of JavaScript to run in the page (pywebview)."""
+        self._raw = raw
+        self._send = send
+        self._wake.set()
+
+    def disconnect(self) -> None:
+        self._send = None
+
+    def push(self, message: dict) -> None:
+        with self._lock:
+            self._queue.append(message)
+        self._wake.set()
+
+    def close(self) -> None:
+        self._alive = False
+        self._wake.set()
+
+    def take(self) -> list:
+        with self._lock:
+            batch, self._queue = self._queue, []
+        return batch
+
+    def _run(self) -> None:
+        while self._alive:
+            self._wake.wait()
+            self._wake.clear()
+            if not self._alive:
+                return
+            if self._send is None:
+                continue  # keep the messages until the page is there (or is back)
+            gap = self._last + BATCH_GAP - time.monotonic()
+            if gap > 0:
+                time.sleep(gap)  # more messages may arrive meanwhile: one batch
+            batch = self.take()
+            if not batch:
+                continue
+            self._last = time.monotonic()
+            try:
+                data = json.dumps(batch)
+                self._send(data if getattr(self, "_raw", False) else "window.bat && bat.receive(" + data + ")")
+            except Exception:
+                log.exception("Could not send %d message(s) to the page", len(batch))
+
+
+class Api:
+    """What the page may call. Public methods only; arguments and results are JSON."""
+
+    def __init__(self, ctl):
+        self._ctl = ctl
+
+    def _call(self, func, *args):
+        return self._ctl.loop.call(func, *args)
+
+    # -- start-up -----------------------------------------------------------------------------
+    def init(self):
+        return self._call(self._ctl.snapshot)
+
+    def page_ready(self, info=None):
+        if isinstance(info, dict) and info.get("ms"):
+            log.info("Page ready after %.0f ms (page: %s ms)", (time.perf_counter() - self._ctl.t0) * 1000,
+                     info.get("ms"))
+        return True
+
+    # -- settings ----------------------------------------------------------------------------
+    def set_setting(self, key, value):
+        return self._call(self._ctl.set_setting, str(key), value)
+
+    # -- tools ---------------------------------------------------------------------------------
+    def tool_save(self, tool_id, data):
+        self._call(lambda: self._ctl.tool(tool_id).save(data))
+        return True
+
+    def tool_start(self, tool_id, data=None):
+        return self._call(self._ctl.page_start, tool_id, data)
+
+    def tool_stop(self, tool_id):
+        return self._call(self._ctl.set_tool_running, tool_id, False)
+
+    def emergency_stop(self):
+        self._ctl.appstate.signal_stop_all()
+        self._call(self._ctl.emergency_stop)
+        return True
+
+    # -- the macro language (pure functions: no need for the app thread) ------------------------
+    def macro_check(self, code):
+        from core.macro.checker import check
+        try:
+            problems = check(str(code), self._ctl.screen, self._ctl.library.names())
+        except Exception as exc:  # a bug in the checker must never break the editor
+            log.exception("The macro check failed")
+            return [{"level": "error", "line": 1, "text": f"The check itself failed: {exc}"}]
+        return [{"level": p.level, "line": p.line, "text": p.text} for p in problems]
+
+    # -- profiles ---------------------------------------------------------------------------------
+    def profile_list(self, tool_id):
+        return self._call(self._ctl.profile_list, tool_id)
+
+    def profile_save(self, tool_id, name, data):
+        return self._call(self._ctl.profile_save, tool_id, name, data)
+
+    def profile_load(self, tool_id, name):
+        return self._call(self._ctl.profile_load, tool_id, name)
+
+    def profile_delete(self, tool_id, name):
+        return self._call(self._ctl.profile_delete, tool_id, name)
+
+    # -- recording and the command list ------------------------------------------------------------
+    # -- the Detector
+    def detector_sounds(self):
+        from .tools import sound_names
+        return self._call(sound_names)
+
+    def detector_record(self, name="", seconds=3):
+        from .tools import record_sound
+        return self._call(record_sound, self._ctl, str(name), float(seconds or 3))
+
+    # -- the Timing page
+    def timing_state(self):
+        return self._call(self._ctl.timing.state)
+
+    def timing_cmd(self, op="", arg=None):
+        t = self._ctl.timing
+        actions = {"sw_toggle": t.sw_toggle, "sw_lap": t.sw_lap, "sw_reset": t.sw_reset,
+                   "timer_toggle": t.timer_toggle, "timer_reset": t.timer_reset, "history_clear": t.history_clear}
+        if op in actions:
+            return self._call(actions[op])
+        if op == "timer_set":
+            return self._call(t.timer_set, float(arg or 0))
+        if op == "history_delete":
+            return self._call(t.history_delete, int(arg or 0))
+        if op == "history_text":
+            return self._call(t.history_text)
+        if op == "overlay_move":
+            return self._call(t.overlay_move, bool(arg))
+        if op == "test_sound":
+            return self._call(t.play, str(arg or "Chime"))
+        if op == "flash":
+            return self._call(t.hud_flash, str(arg or "AutoKit"))
+        raise ValueError("Unknown timing command")
+
+    def timing_hotkey(self, name="", combo=""):
+        return self._call(self._ctl.timing.set_hotkey, str(name), str(combo or ""))
+
+    # -- Settings > Configure keys
+    def stats_clear(self):
+        return self._call(self._ctl.stats.clear)
+
+    def hotkeys_table(self):
+        return self._call(self._ctl.hotkey_table)
+
+    def hotkey_set(self, name="", combo=""):
+        return self._call(self._ctl.hotkey_set, str(name), str(combo or ""))
+
+    def hotkeys_reset(self):
+        return self._call(self._ctl.hotkeys_reset)
+
+    def keys_data(self):
+        return self._call(self._ctl.keys.data)
+
+    def keys_update(self, change=None):
+        return self._call(self._ctl.keys.update, change if isinstance(change, dict) else {})
+
+    def keys_watch(self, on=True):
+        return self._call(self._ctl.keys.watch, bool(on))
+
+    def keys_send_test(self, name=""):
+        return self._call(self._ctl.keys.send_test, str(name))
+
+    def macro_pause(self):
+        return self._call(self._ctl.tools["macro"].pause)
+
+    def macro_resume(self):
+        return self._call(self._ctl.tools["macro"].resume)
+
+    def macro_step(self):
+        return self._call(self._ctl.tools["macro"].step)
+
+    def macro_watch(self, on=True):
+        return self._call(self._ctl.tools["macro"].watch, bool(on))
+
+    def record_start(self, data=None):
+        return self._call(self._ctl.record_start, data)
+
+    def record_stop(self):
+        return self._call(self._ctl.record_stop)
+
+    def macro_reference_text(self):
+        return self._ctl.macro_reference_text()
+
+    # -- the Image Library ---------------------------------------------------------------------------
+    def library_list(self):
+        return self._ctl.library_list()          # (reads files: not on the app thread)
+
+    def library_add_file(self, name, data_url, filename=""):
+        return self._call(self._ctl.library_add_file, name, data_url, filename)
+
+    def library_rename(self, image_id, name):
+        return self._call(self._ctl.library_rename, image_id, name)
+
+    def library_delete(self, image_id):
+        return self._call(self._ctl.library_delete, image_id)
+
+    def library_capture(self, page, purpose=""):
+        return self._call(self._ctl.library_capture, page, purpose)
+
+    def library_test(self, image_id):
+        return self._call(self._ctl.library_test, image_id)
+
+    # -- pages, picking and keys ------------------------------------------------------------------
+    def page_shown(self, page_id=None):
+        return self._call(self._ctl.page_shown, page_id)
+
+    def pick_start(self, page, purpose=""):
+        return self._call(self._ctl.pick_start, page, purpose)
+
+    def pick_cancel(self):
+        return self._call(self._ctl.pick_cancel)
+
+    def overlay_pick(self, page, kind, purpose=""):
+        return self._call(self._ctl.overlay_pick, page, kind, purpose)
+
+    def key_capture(self, page):
+        return self._call(self._ctl.key_capture, page)
+
+    def key_capture_cancel(self):
+        return self._call(self._ctl.key_capture_cancel)
+
+    def key_check(self, combo):
+        return self._call(self._ctl.key_check, combo)
+
+    def key_labels(self, combos):
+        return self._call(self._ctl.key_labels, combos)
+
+    def copy_text(self, text):
+        return self._call(self._ctl.copy_text, text)
+
+    def open_place(self, which):
+        return self._call(self._ctl.open_place, which)
+
+    # -- Screen Finder's image (reading a big image must not hold up the app thread) ----------------
+    def finder_image_save(self, name, data):
+        return self._ctl.finder_image_save(name, data)
+
+    def finder_image_info(self, path):
+        return self._ctl.finder_image_info(path)
+
+    # -- the page reports its own problems here (they go to the app log) ---------------------------
+    def page_error(self, text):
+        log.error("Page: %s", str(text)[:2000])
+        return True

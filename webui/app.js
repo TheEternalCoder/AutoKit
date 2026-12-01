@@ -1,0 +1,763 @@
+/* AutoKit - the page. Talks to Python through `pywebview.api` and receives
+   events in `bat.receive([...])`. All the real work happens in Python. */
+"use strict";
+
+// ------------------------------------------------------------------ small helpers
+const ICONS = {
+  brand: '<path d="M13 2 4.5 13.5h6L9.5 22 19 9.5h-6z" fill="currentColor" stroke="none"/>',
+  home: '<path d="M3.5 10.5 12 3.5l8.5 7V19a1.5 1.5 0 0 1-1.5 1.5h-4v-6h-6v6H5A1.5 1.5 0 0 1 3.5 19z"/>',
+  autoclicker: '<path d="M9 9.5 19.5 14l-4.6 1.6-1.7 4.6z"/><path d="M4.5 4.5l2 2M10 3v2.8M3 10h2.8"/>',
+  macro: '<path d="M8 7 3 12l5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/>',
+  autopress: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7.5 14h9"/>',
+  screenfinder: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5M11 8v6M8 11h6"/>',
+  screeninfo: '<circle cx="12" cy="12" r="8.5"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>',
+  detector: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  timing: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5M18.5 6.5l1.5-1.5"/>',
+  imagelibrary: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.8"/><path d="m4 18 5.5-5.5 4 4 2.5-2.5 4.5 4.5"/>',
+  settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>',
+};
+const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ICONS.home}</svg>`;
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+function el(html) {
+  const t = document.createElement("template");
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+}
+
+function seg(options, value, onPick) {
+  const s = el('<div class="seg"></div>');
+  s.value = value;
+  for (const o of options) {
+    const b = el(`<button type="button">${esc(o)}</button>`);
+    b.dataset.v = o;
+    b.classList.toggle("on", o === value);
+    b.addEventListener("click", () => {
+      if (s.value === o) return;
+      s.set(o);
+      if (onPick) onPick(o);
+      s.dispatchEvent(new Event("change", {bubbles: true}));   // the page saves its settings
+    });
+    s.appendChild(b);
+  }
+  s.set = v => { s.value = v; for (const b of s.children) b.classList.toggle("on", b.dataset.v === v); };
+  return s;
+}
+
+function dialog(title, {input = null, okText = "OK", danger = false} = {}) {
+  return new Promise(resolve => {
+    const back = el(`<div class="dialog-back"><div class="dialog"><h3>${esc(title)}</h3>
+      ${input !== null ? `<input class="input" value="${esc(input)}" maxlength="60">` : ""}
+      <div class="row"><button class="btn cancel">Cancel</button>
+      <button class="btn ${danger ? "btn-danger" : "btn-primary"} ok">${esc(okText)}</button></div></div></div>`);
+    const box = back.querySelector("input");
+    const done = v => { back.remove(); resolve(v); };
+    back.querySelector(".cancel").onclick = () => done(null);
+    back.querySelector(".ok").onclick = () => done(box ? box.value.trim() : true);
+    back.addEventListener("keydown", e => {
+      if (e.key === "Escape") done(null);
+      if (e.key === "Enter") done(box ? box.value.trim() : true);
+    });
+    back.addEventListener("pointerdown", e => { if (e.target === back) done(null); });
+    document.body.appendChild(back);
+    (box || back.querySelector(".ok")).focus();
+    if (box) box.select();
+  });
+}
+
+// ------------------------------------------------------------------ the app
+const bat = {
+  api: null, data: null, tools: {}, pages: {}, current: null, preview: false,
+
+  async start() {
+    this.api = (await connect()).api;
+    this.data = await this.call("init");
+    for (const t of this.data.tools) this.tools[t.id] = t;
+    this.applyTheme(this.data.theme);
+    this.applyAccent(this.data.accent);
+    document.getElementById("brand-version").textContent = this.data.version.replace(/^2\.0 dev /, "v2 ").replace(/^(\d+\.\d+\.\d+)$/, "v$1");
+    document.getElementById("hint").textContent = `${this.data.emergency} stops everything`;
+    this.buildNav();
+    this.show("home");
+    this.updateRunning();
+    this.call("page_ready", {ms: Math.round(performance.now())});
+    if (this.data.tour) setTimeout(() => new Tour().start(), 500);     // the first start: a short tour
+  },
+
+  call(name, ...args) {
+    const fn = this.api && this.api[name];
+    if (!fn) return Promise.reject(new Error("No such function: " + name));
+    return Promise.resolve(fn.apply(this.api, args));
+  },
+
+  // events from Python, in batches
+  receive(batch) {
+    for (const m of batch) {
+      try { this.handle(m); } catch (err) { reportError(err); }
+    }
+  },
+
+  handle(m) {
+    if (m.t === "toast") return this.toast(m.text, m.kind, m.ms);
+    if (m.t === "eval") return this.testEval(m);
+    if (m.t === "hotkey_start") {        // F4 etc.: start with what is on screen right now
+      const page = this.page(m.tool);
+      return Promise.resolve(page.start ? page.start() : this.call("tool_start", m.tool)).then(r => {
+        if (r && !r.ok && this.current !== m.tool) this.toast(`${this.tools[m.tool].name}: ${r.message}`, "error", 6000);
+      });
+    }
+    if (m.t === "library") {             // the Image Library changed: every page that shows it follows
+      this.data.library = m.items;
+      for (const p of Object.values(this.pages)) if (p.libraryChanged) p.libraryChanged();
+      return;
+    }
+    if (m.t === "timing" || m.t === "timing_settings") {     // the stopwatch, the timer, the overlays
+      if (m.t === "timing") this.data.timing = m.state; else this.data.settings.timing = m.data;
+      if (this.pages.timing) this.pages.timing.handle(m);
+      return;
+    }
+    if (m.t === "stats") {               // a tool ended: the Home page's stats and recent runs
+      this.data.stats = m.stats;
+      if (this.pages.home) this.pages.home.renderStats();
+      return;
+    }
+    if (m.t === "hotkeys") {             // Settings > Hotkeys changed a key: buttons and hints follow
+      Object.assign(this.data, {pick_key: m.keys.pick_key, record_key: m.keys.record_key, pause_key: m.keys.pause_key,
+                                emergency: m.keys.emergency, hotkey_table: m.table});
+      for (const [id, k] of Object.entries(m.keys.tool_keys || {})) if (this.tools[id]) this.tools[id].hotkey = k;
+      document.getElementById("hint").textContent = `${this.data.emergency} stops everything`;
+      for (const p of Object.values(this.pages)) {
+        if (p.runbar && this.tools[p.id]) p.runbar.setRunning(!!this.tools[p.id].running);
+        if (p.hotkeysChanged) p.hotkeysChanged(m);
+      }
+      refreshKeyTexts();
+      return;
+    }
+    if (m.t === "keys") {                // Configure keys changed: every page that shows keys follows
+      this.data.key_labels = m.labels;
+      this._keysData = Promise.resolve(m.data);
+      for (const p of Object.values(this.pages)) if (p.keysChanged) p.keysChanged(m.data);
+      return;
+    }
+    if (m.t === "mouse") {               // picking with F9, and Screen Info
+      for (const p of Object.values(this.pages)) if (p.mouse) p.mouse(m);
+      return;
+    }
+    if (m.t === "running") {
+      if (this.tools[m.tool]) this.tools[m.tool].running = m.value;
+      return this.updateRunning();
+    }
+    // a renamed or deleted picture: the macro code follows, even if its page was not opened yet
+    if ((m.t === "library_renamed" || m.t === "library_renumbered") && !this.pages.macro) {
+      if (this.data.macro && typeof this.data.macro.code === "string") this.data.macro.code = pictureCodeChange(this.data.macro.code, m);
+      return;
+    }
+    // a recording made from another page (F2) still reaches the Macro page
+    const page = m.t === "recorded" && this.tools[m.tool] ? this.page(m.tool) : this.pages[m.tool];
+    if (page && page.handle) page.handle(m);
+  },
+
+  /* Every key and combo (Settings > Configure keys), asked once and kept until it changes. */
+  keysData() {
+    if (!this._keysData) this._keysData = this.call("keys_data").catch(e => { this._keysData = null; throw e; });
+    return this._keysData;
+  },
+
+  // -- pages -------------------------------------------------------------------------
+  buildNav() {
+    const nav = document.getElementById("nav-tools");
+    nav.replaceChildren();
+    for (const t of this.data.tools) {
+      const b = el(`<button class="nav-item" data-page="${t.id}" title="${esc(t.name)}">${icon(t.id)}<span class="nav-label">${esc(t.name)}</span><i class="run-dot"></i></button>`);
+      nav.appendChild(b);
+    }
+    for (const b of document.querySelectorAll(".nav-item")) b.addEventListener("click", () => this.show(b.dataset.page));
+  },
+
+  page(id) {
+    if (!this.pages[id]) {
+      const t = this.tools[id];
+      let page;
+      if (id === "home") page = new HomePage();
+      else if (id === "settings") page = new SettingsPage();
+      else if (!t.available || !t.web) page = new PlaceholderPage(t);
+      else {
+        const Page = {macro: MacroPage, autoclicker: AutoClickerPage, autopress: AutoPressPage,
+                      screenfinder: ScreenFinderPage, screeninfo: ScreenInfoPage, imagelibrary: ImageLibraryPage,
+                      timing: TimingPage, detector: DetectorPage}[id] || PlaceholderPage;
+        page = new Page(t);
+      }
+      this.pages[id] = page;
+      document.getElementById("main").appendChild(page.el);
+    }
+    return this.pages[id];
+  },
+
+  show(id) {
+    if (id === this.current) return;
+    const old = this.pages[this.current];
+    if (old) { old.el.classList.remove("shown"); old.hide && old.hide(); }
+    const page = this.page(id);
+    page.el.classList.add("shown");
+    page.show && page.show();
+    this.current = id;
+    this.call("page_shown", id).catch(() => {});
+    for (const b of document.querySelectorAll(".nav-item")) b.classList.toggle("active", b.dataset.page === id);
+  },
+
+  updateRunning() {
+    const running = Object.values(this.tools).filter(t => t.running);
+    for (const b of document.querySelectorAll(".nav-item")) {
+      const t = this.tools[b.dataset.page];
+      b.classList.toggle("running", !!(t && t.running));
+    }
+    document.getElementById("status-dot").className = "dot" + (running.length ? " running" : "");
+    document.getElementById("status-text").textContent = running.length ? "Running: " + running.map(t => t.name).join(", ") : "Idle";
+    for (const p of Object.values(this.pages)) p.running && p.running();
+  },
+
+  // -- start / stop any tool (Home switches) ----------------------------------------------
+  async setRunning(id, value) {
+    const page = this.pages[id];
+    if (value && page && page.start) return page.start();
+    const r = await this.call(value ? "tool_start" : "tool_stop", id);
+    if (r && !r.ok && r.message) this.toast(r.message, "error", 6000);
+    return r;
+  },
+
+  // -- look --------------------------------------------------------------------------------
+  applyTheme(theme) {
+    this.theme = theme;
+    let mode = theme;
+    if (theme === "system") mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    document.documentElement.dataset.theme = mode;
+  },
+
+  applyAccent(name) {
+    document.documentElement.dataset.accent = name || "turquoise";
+  },
+
+  saveCards(key, data) {
+    this.data.cards[key] = data;
+    this.call("set_setting", "cards." + key, data);
+  },
+
+  // -- closing: save what was typed in the last moment, then let Python close the window
+  async prepareClose() {
+    try {
+      await Promise.all(Object.values(this.pages).filter(p => p.saveNow).map(p => p.saveNow(false)));
+    } finally {
+      this.call("close_now").catch(() => {});
+    }
+  },
+
+  // -- the self-test (Edge app mode only, and only when started by selftest_web.py) ---------
+  testEval(m) {
+    if (!new URLSearchParams(location.search).get("test")) return;
+    let value, error = null;
+    try { value = (0, eval)(m.code); } catch (e) { error = String(e && e.stack || e); }
+    Promise.resolve(value).then(v => this.call("test_result", m.id, v === undefined ? null : v, error),
+                                e => this.call("test_result", m.id, null, String(e)));
+  },
+
+  // -- the status bar message ---------------------------------------------------------------
+  toast(text, kind = "info", ms = 3500) {
+    const box = document.getElementById("status-msg");
+    box.textContent = text;
+    box.className = kind;
+    box.style.opacity = 1;
+    clearTimeout(this._toast);
+    this._toast = setTimeout(() => { box.style.opacity = 0; }, ms);
+  },
+};
+window.bat = bat;
+
+// ------------------------------------------------------------------ connecting to Python
+function connect() {
+  // (the api is wrapped in {api}: a promise must never be resolved with the api object itself)
+  const key = new URLSearchParams(location.search).get("k");
+  if (location.protocol.startsWith("http") && key) return Promise.resolve({api: localServerApi(key)});
+  return new Promise(resolve => {
+    const ready = () => window.pywebview && window.pywebview.api && window.pywebview.api.init;
+    if (ready()) return resolve({api: window.pywebview.api});
+    const done = () => { if (ready()) resolve({api: window.pywebview.api}); };
+    window.addEventListener("pywebviewready", done);
+    // opened in a normal browser (to look at the design): a small pretend backend
+    setTimeout(() => { if (!ready()) { bat.preview = true; resolve({api: previewApi()}); } }, 3000);
+  });
+}
+
+/* Edge app mode: the page talks to Python over a private local connection (see
+   webapp/server.py). Calls are POST /api/<name>; Python's events come as a stream. */
+function localServerApi(key) {
+  bat.http = true;
+  const call = name => async (...args) => {
+    const r = await fetch("/api/" + name, {method: "POST", headers: {"X-BAT-Key": key, "Content-Type": "application/json"},
+                                          body: JSON.stringify(args)});
+    const out = await r.json();
+    if (!out.ok) throw new Error(out.error || "failed");
+    return out.result;
+  };
+  const events = new EventSource("/events?k=" + encodeURIComponent(key));
+  events.onmessage = e => bat.receive(JSON.parse(e.data));
+  // the window is closing: save the code typed in the last moment (a beacon still gets out)
+  window.addEventListener("pagehide", () => {
+    for (const [id, page] of Object.entries(bat.pages)) {
+      if (!page.collect || !bat.tools[id] || !bat.tools[id].runnable) continue;
+      navigator.sendBeacon("/api/tool_save?k=" + encodeURIComponent(key),
+                           new Blob([JSON.stringify([id, page.collect()])], {type: "application/json"}));
+    }
+  });
+  return new Proxy({}, {get: (_, name) => name === "then" ? undefined : call(String(name))});
+}
+
+function previewApi() {
+  const words = {keywords: ["if", "else", "end", "repeat", "while", "loop", "break", "continue", "stop", "and", "or", "not", "true", "false", "between", "contains"],
+                 commands: ["leftclick", "rightclick", "movemouse", "wait", "random", "jitter", "log", "press", "type"], builtins: ["mouse", "screen"]};
+  const tool = (id, name, stage, web, hotkey, summary) => ({id, name, stage, web, hotkey, summary, features: [], runnable: !["screeninfo", "imagelibrary"].includes(id), home: id !== "imagelibrary", available: stage <= 4, running: false});
+  const finder = {actions: ["Press key", "Type text", "Move to found spot", "Move to X,Y", "Left click on spot", "Right click on spot",
+    "Left click here", "Right click here", "Wait (ms)", "Beep"], needs_value: ["Move to X,Y", "Press key", "Type text", "Wait (ms)"],
+    max_actions: 8, default_action: "Left click on spot", hints: {"Press key": "enter, f5, ctrl+shift+s", "Type text": "text to type", "Move to X,Y": "500,300", "Wait (ms)": "milliseconds"}};
+  const ok = async () => true;
+  return {
+    init: async () => ({version: "2.0 dev (preview)", theme: "dark", accent: "turquoise", cards: {}, emergency: "Esc", screen: [1920, 1080],
+      macro_words: words, macro: {code: "Count = 0\nrepeat 5:\n    LeftClick()\n    Wait(200)\nend\n", repeat: "Once", count: "10"},
+      settings: {}, special_keys: ["shift", "ctrl", "alt", "space", "enter", "tab"], finder, finder_libs: true, monitors: [], pick_key: "F9",
+      tools: [tool("autoclicker", "AutoClicker", 2, true, "F6", "Click on a timer, at the cursor or at fixed points."),
+              tool("macro", "Macro", 4, true, "F4", "Write the steps as simple code and run them with one key."),
+              tool("autopress", "AutoPress", 2, true, "F7", "Press keys or key combos on a timer."),
+              tool("screenfinder", "Screen Finder", 3, true, "F3", "Find an image or a color on the screen."),
+              tool("screeninfo", "Screen Info", 3, true, "", "See the mouse position and pixel color live."),
+              tool("imagelibrary", "Image Library", 6, false, "", "Keep the pictures your macros look for.")]}),
+    macro_check: async () => [], tool_save: async () => true, tool_start: async () => ({ok: true}), tool_stop: async () => ({ok: true}),
+    set_setting: async () => true, page_ready: async () => true, page_error: async () => true,
+    profile_list: async () => [], profile_save: async (t, n) => ({ok: true, name: n, list: [n]}), profile_load: async () => null,
+    profile_delete: async () => [], emergency_stop: async () => true,
+    macro_watch: ok, macro_pause: ok, macro_resume: ok, macro_step: ok, keys_watch: ok,
+    keys_data: async () => ({groups: [{name: "Letters", keys: [{name: "a", label: "A", original: "A", custom: false, renamed: false,
+      vk: 65, scan: 0, ext: false, game: false, blocked: false, hold: null}]}], combos: [], blocked_combos: [], game_all: false, count: 1}),
+    keys_update: async () => ({ok: true}), keys_send_test: async () => ({ok: true, message: "Sent."}),
+    detector_sounds: async () => [],
+    page_shown: ok, pick_start: ok, pick_cancel: ok, overlay_pick: ok, key_capture: ok, key_capture_cancel: ok,
+    key_check: async c => ({ok: true, combo: c}), copy_text: async () => ({ok: false, message: "preview"}),
+    finder_image_save: async () => ({ok: false, message: "Not in the preview."}), finder_image_info: async () => ({ok: false, message: ""}),
+  };
+}
+
+function reportError(err) {
+  const text = (err && (err.stack || err.message)) || String(err);
+  console.error(text);
+  (window.__pageErrors = window.__pageErrors || []).push(text.slice(0, 500));
+  try { bat.call("page_error", text); } catch (e) { /* nothing more we can do */ }
+}
+window.addEventListener("error", e => reportError(e.error || e.message));
+window.addEventListener("unhandledrejection", e => reportError(e.reason));
+
+// ------------------------------------------------------------------ browser keys that must not work here
+document.addEventListener("keydown", e => {
+  const k = e.key;
+  const fkey = /^F\d{1,2}$/.test(k);          // F5 reload, F7 caret browsing, F3 find...
+  const ctrl = e.ctrlKey && !e.altKey && ["r", "R", "p", "P", "f", "F", "g", "G", "u", "U", "j", "J", "+", "-", "=", "0"].includes(k);
+  const nav = e.altKey && (k === "ArrowLeft" || k === "ArrowRight");
+  if (fkey || ctrl || nav) e.preventDefault();
+}, true);
+document.addEventListener("wheel", e => { if (e.ctrlKey) e.preventDefault(); }, {passive: false});
+document.addEventListener("contextmenu", e => { if (!e.target.closest("textarea, input")) e.preventDefault(); });
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => e.preventDefault());
+
+// ------------------------------------------------------------------ parts of a tool page
+class RunBar {
+  constructor(tool, onToggle) {
+    this.tool = tool;
+    this.el = el(`<div class="runbar"><div class="status"><i class="dot"></i><span>Ready</span></div>
+      <button class="btn btn-big btn-primary"></button></div>`);
+    this.statusEl = this.el.querySelector(".status");
+    this.textEl = this.el.querySelector(".status span");
+    this.dot = this.el.querySelector(".dot");
+    this.button = this.el.querySelector("button");
+    this.button.addEventListener("click", onToggle);
+    this.setRunning(false);
+  }
+  setRunning(on) {
+    const key = this.tool.hotkey ? `  (${this.tool.hotkey})` : "";
+    this.button.textContent = (on ? "Stop" : "Start") + key;
+    this.button.className = "btn btn-big " + (on ? "btn-danger" : "btn-primary");
+  }
+  setStatus(text, kind = "info") {
+    this.textEl.textContent = text;
+    this.textEl.title = text;
+    this.statusEl.className = "status " + kind;
+    this.dot.className = "dot " + (kind === "info" ? "" : kind);
+  }
+}
+
+function pageShell(id, title, subtitle, {runbar = null, scroll = true} = {}) {
+  const p = el(`<section class="page" data-page="${id}">
+    <div class="page-head"><div class="page-title"><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div></div>
+    <div class="page-body ${scroll ? "scroll" : ""}"></div></section>`);
+  if (runbar) p.querySelector(".page-head").appendChild(runbar.el);
+  return {el: p, body: p.querySelector(".page-body")};
+}
+
+function card(title, extra = "") {
+  return el(`<div class="card"><div class="card-title"><span>${esc(title)}</span>${extra}</div></div>`);
+}
+
+class ProfileCard {
+  constructor(toolId, collect, apply) {
+    this.toolId = toolId; this.collect = collect; this.apply = apply;
+    this.el = card("Profiles");
+    this.el.dataset.minw = 260;
+    this.select = el('<select class="input" style="width:100%;max-width:280px"></select>');
+    const buttons = el('<div class="row" style="margin-top:10px"><button class="btn save">Save</button><button class="btn saveas">Save as...</button><button class="btn del">Delete</button></div>');
+    this.el.append(this.select, buttons);
+    this.select.addEventListener("change", () => this.load());
+    buttons.querySelector(".save").onclick = () => this.save(false);
+    buttons.querySelector(".saveas").onclick = () => this.save(true);
+    buttons.querySelector(".del").onclick = () => this.remove();
+    this.refresh();
+  }
+  async refresh(selected = "") {
+    const names = await bat.call("profile_list", this.toolId);
+    this.select.replaceChildren(el('<option value="">(none)</option>'), ...names.map(n => el(`<option>${esc(n)}</option>`)));
+    this.select.value = names.includes(selected) ? selected : "";
+  }
+  async load() {
+    const name = this.select.value;
+    if (!name) return;
+    const data = await bat.call("profile_load", this.toolId, name);
+    if (data) { this.apply(data); bat.toast(`Loaded profile "${name}".`, "ok"); }
+  }
+  async save(asNew) {
+    let name = this.select.value;
+    if (asNew || !name) {
+      name = await dialog("Save the settings as a profile", {input: name || "", okText: "Save"});
+      if (!name) return;
+    }
+    const r = await bat.call("profile_save", this.toolId, name, this.collect());
+    if (!r.ok) return bat.toast(r.message, "error");
+    await this.refresh(r.name);
+    bat.toast(`Saved profile "${r.name}".`, "ok");
+  }
+  async remove() {
+    const name = this.select.value;
+    if (!name) return bat.toast("Choose a profile first.", "info");
+    if (!await dialog(`Delete the profile "${name}"?`, {okText: "Delete", danger: true})) return;
+    await bat.call("profile_delete", this.toolId, name);
+    await this.refresh();
+    bat.toast(`Deleted profile "${name}".`, "ok");
+  }
+}
+
+// ------------------------------------------------------------------ Home
+/* A text with the app's keys in it, like "Pick spot ({pick})": it follows Settings > Hotkeys. */
+/* 45 s, 12 min, 3 h 20 min */
+function fmtSpan(sec) {
+  sec = Math.round(sec || 0);
+  if (sec < 60) return `${sec} s`;
+  const m = Math.round(sec / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h` + (m % 60 ? ` ${m % 60} min` : "");
+}
+
+/* 14:05 (today), Yesterday 14:05, Nov 28 14:05 */
+function fmtWhen(t, now) {
+  if (!t) return "never";
+  const d = new Date(t * 1000), n = new Date((now || Date.now() / 1000) * 1000);
+  const hm = d.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(n) - day(d)) / 86400000);
+  if (diff === 0) return hm;
+  if (diff === 1) return "Yesterday " + hm;
+  return d.toLocaleDateString("en-US", {month: "short", day: "numeric"}) + " " + hm;
+}
+
+function keyText(tpl) {
+  const d = bat.data;
+  return tpl.replace(/\{pick\}/g, d.pick_key).replace(/\{record\}/g, d.record_key).replace(/\{pause\}/g, d.pause_key || "F10")
+    .replace(/\{emergency\}/g, d.emergency).replace(/\{tool:(\w+)\}/g, (_, id) => (bat.tools[id] && bat.tools[id].hotkey) || "");
+}
+
+function keyLabel(node, tpl) {
+  node.dataset.keytext = tpl;
+  node.textContent = keyText(tpl);
+  return node;
+}
+
+function refreshKeyTexts() {
+  for (const n of document.querySelectorAll("[data-keytext]")) {
+    if (!n.classList.contains("waiting")) n.textContent = keyText(n.dataset.keytext);
+  }
+}
+
+/* The first-run tour: a few steps that point at the main parts of the app. */
+class Tour {
+  constructor() {
+    this.steps = [
+      {title: "Welcome to AutoKit", text: "It clicks, presses keys, watches the screen and runs macros for you. A short tour: 8 steps. (Esc or Skip ends it.)"},
+      {sel: "#nav-tools", title: "Your tools", text: "Each tool has its own page. Start one with its big button, or with its hotkey from any window, games too."},
+      {sel: '.nav-item[data-page="home"]', title: "Home", text: "Everything at a glance: what runs, a switch for every tool, your stats and the last runs."},
+      {sel: '.nav-item[data-page="macro"]', title: "Macro", text: "Write the steps as simple code, record them with {record}, or start from a ready example (the Examples button)."},
+      {sel: '.nav-item[data-page="detector"]', title: "Detector", text: "When something happens - a picture, a sound, a window, a key, a time - it does what you choose."},
+      {sel: '.nav-item[data-page="timing"]', title: "Timing", text: "A stopwatch, a timer, and overlays that stay on top of games."},
+      {sel: "#hint", title: "Stop everything", text: "{emergency} stops every tool at once, from any window."},
+      {sel: '.nav-item[data-page="settings"]', title: "Settings", text: "Change any hotkey, name your keys, choose the theme and colors. You can see this tour again there."},
+    ];
+    this.i = 0;
+  }
+
+  start() {
+    if (document.querySelector(".tour-back")) return;
+    this.back = el(`<div class="tour-back"><div class="tour-spot"></div><div class="tour-box"><div class="tour-step"></div><h3></h3><p></p>
+      <div class="row"><button class="btn skip">Skip</button><span class="grow"></span><button class="btn prev">Back</button>
+      <button class="btn btn-primary next">Next</button></div></div></div>`);
+    this.spot = this.back.querySelector(".tour-spot");
+    this.box = this.back.querySelector(".tour-box");
+    this.back.querySelector(".skip").onclick = () => this.end();
+    this.back.querySelector(".prev").onclick = () => this.go(this.i - 1);
+    this.back.querySelector(".next").onclick = () => this.go(this.i + 1);
+    this.onKey = e => {
+      if (e.key === "Escape") this.end();
+      else if (e.key === "Enter" || e.key === "ArrowRight") this.go(this.i + 1);
+      else if (e.key === "ArrowLeft") this.go(this.i - 1);
+      else return;
+      e.preventDefault();
+    };
+    document.addEventListener("keydown", this.onKey, true);
+    this.onResize = () => this.go(this.i);
+    window.addEventListener("resize", this.onResize);
+    document.body.appendChild(this.back);
+    this.go(0);
+  }
+
+  go(i) {
+    if (i >= this.steps.length) return this.end();
+    this.i = Math.max(0, i);
+    const st = this.steps[this.i];
+    this.box.querySelector(".tour-step").textContent = `${this.i + 1} of ${this.steps.length}`;
+    this.box.querySelector("h3").textContent = st.title;
+    this.box.querySelector("p").textContent = keyText(st.text);
+    this.back.querySelector(".prev").style.visibility = this.i ? "" : "hidden";
+    this.back.querySelector(".next").textContent = this.i === this.steps.length - 1 ? "Done" : "Next";
+    const target = st.sel && document.querySelector(st.sel);
+    const W = innerWidth, H = innerHeight, bw = Math.min(340, W - 32);
+    this.box.style.width = bw + "px";
+    if (!target) {               // no target: the box in the middle, everything dimmed
+      Object.assign(this.spot.style, {left: W / 2 + "px", top: H / 2 + "px", width: "0px", height: "0px"});
+      const bh = this.box.offsetHeight;
+      Object.assign(this.box.style, {left: (W - bw) / 2 + "px", top: Math.max(16, (H - bh) / 2) + "px"});
+      return;
+    }
+    const r = target.getBoundingClientRect(), pad = 6;
+    Object.assign(this.spot.style, {left: r.left - pad + "px", top: r.top - pad + "px", width: r.width + 2 * pad + "px", height: r.height + 2 * pad + "px"});
+    const bh = this.box.offsetHeight;
+    let left = r.right + 18, top = r.top;
+    if (left + bw > W - 16) { left = Math.max(16, Math.min(r.left, W - bw - 16)); top = r.top - bh - 18 >= 16 ? r.top - bh - 18 : r.bottom + 18; }
+    top = Math.max(16, Math.min(top, H - bh - 16));
+    Object.assign(this.box.style, {left: left + "px", top: top + "px"});
+  }
+
+  end() {
+    document.removeEventListener("keydown", this.onKey, true);
+    window.removeEventListener("resize", this.onResize);
+    this.back.remove();
+    if (bat.data.tour) bat.call("set_setting", "ui.tour_done", true);
+    bat.data.tour = false;
+  }
+}
+
+class HomePage {
+  constructor() {
+    const {el: page, body} = pageShell("home", "Home", "Start, stop and tune every tool from one place.");
+    this.el = page;
+    const run = el(`<div class="card home-run"><i class="dot"></i><div class="grow"><h3>Nothing is running</h3>
+      <div class="hint">Start a tool here or with its hotkey.</div></div><button class="btn">Stop all</button></div>`);
+    run.querySelector("button").onclick = () => bat.call("emergency_stop");
+    this.run = run;
+    this.cards = {};
+    const cards = Object.values(bat.tools).filter(t => t.home).map(t => this.toolCard(t));
+    const rows = [];
+    for (let i = 0; i < cards.length; i += 2) rows.push(cards[i + 1] ? {h: [cards[i], cards[i + 1]]} : cards[i]);
+    // -- history and stats
+    this.statsCard = card("Your stats", '<span class="grow"></span><button class="btn btn-sm clear" title="Start counting from 0 again">Clear</button>');
+    this.statsCard.dataset.minw = 340;
+    this.statsCard.querySelector(".clear").onclick = async () => {
+      if (!await dialog("Clear the stats and the list of recent runs? (Start counting from 0.)", {okText: "Clear", danger: true})) return;
+      bat.data.stats = await bat.call("stats_clear");
+      this.renderStats();
+    };
+    this.statsBody = el('<div class="stats"></div>');
+    this.statsCard.append(this.statsBody);
+    this.recentCard = card("Recent runs");
+    this.recentCard.dataset.minw = 300;
+    this.recentBody = el('<div class="recent"></div>');
+    this.recentCard.append(this.recentBody);
+    this.board = new Board("home", {v: [run, ...rows, {h: [this.statsCard, this.recentCard]}]}, {saved: bat.data.cards.home, onSave: (k, d) => bat.saveCards(k, d)});
+    body.appendChild(this.board.el);
+    this.running();
+    this.renderStats();
+  }
+  toolCard(t) {
+    const where = !t.available ? `<span class="chip">Ready in Stage ${t.stage}</span>` : "";
+    const c = el(`<div class="card tool-card"><div class="tool-head"><div class="tool-icon">${icon(t.id)}</div>
+      <div class="tool-name">${esc(t.name)}</div><div class="tool-state"><i class="dot"></i><span></span></div></div>
+      <div class="tool-desc">${esc(t.summary)}</div>
+      <div class="tool-foot">${t.runnable ? `<span class="chip hk-chip" data-keytext="{tool:${t.id}}">${esc(t.hotkey)}</span>` : ""}${where}<span class="grow"></span>
+      ${t.runnable && t.web ? '<label class="switch"><input type="checkbox"><i></i></label>' : ""}</div></div>`);
+    c.dataset.minw = 260;
+    c.addEventListener("click", e => { if (!e.target.closest(".switch")) bat.show(t.id); });
+    const box = c.querySelector(".switch input");
+    if (box) box.addEventListener("change", () => bat.setRunning(t.id, box.checked));
+    this.cards[t.id] = c;
+    return c;
+  }
+  renderStats() {
+    const st = bat.data.stats;
+    if (!st) return;
+    const n = v => Number(v || 0).toLocaleString("en-US");
+    const head = el('<div class="st-row st-head"><span>Tool</span><span>Today</span><span>In all</span><span>Time</span></div>');
+    const rows = st.rows.map(r => {
+      const t = bat.tools[r.tool] || {name: r.tool};
+      const unit = (c) => `${n(c)} ${c === 1 ? r.one : r.many}`;
+      const row = el(`<div class="st-row"><span class="st-tool">${icon(r.tool)}${esc(t.name)}</span><span>${r.today_runs ? unit(r.today) : "-"}</span>
+        <span>${r.runs ? unit(r.count) : "-"}</span><span>${r.runs ? esc(fmtSpan(r.seconds)) : "-"}</span></div>`);
+      row.title = r.runs ? `${n(r.runs)} start${r.runs === 1 ? "" : "s"} in all; last used ${fmtWhen(r.last, st.now)}` : "Not used yet";
+      return row;
+    });
+    const since = st.since ? `Counting since ${fmtWhen(st.since, st.now)}.` : "";
+    this.statsBody.replaceChildren(head, ...rows, hintEl(since));
+    if (!st.recent.length) { this.recentBody.replaceChildren(hintEl("Nothing yet: what each tool did shows up here.")); return; }
+    this.recentBody.replaceChildren(...st.recent.map(r => {
+      const t = bat.tools[r.tool] || {name: r.tool};
+      return el(`<div class="rc-row ${esc(r.kind)}"><span class="rc-when">${esc(fmtWhen(r.t, st.now))}</span><span class="rc-tool">${icon(r.tool)}${esc(t.name)}</span>
+        <span class="rc-text" title="${esc(r.text)}">${esc(r.text)}</span><span class="rc-dur">${esc(fmtSpan(r.seconds))}</span></div>`);
+    }));
+  }
+
+  running() {
+    const list = Object.values(bat.tools).filter(t => t.running);
+    this.run.querySelector("h3").textContent = list.length ? "Running: " + list.map(t => t.name).join(", ") : "Nothing is running";
+    this.run.querySelector(".hint").textContent = list.length ? `Press ${bat.data.emergency} or "Stop all" to stop everything.` : "Start a tool here or with its hotkey.";
+    this.run.querySelector(".dot").className = "dot" + (list.length ? " running" : "");
+    for (const [id, c] of Object.entries(this.cards)) {
+      const t = bat.tools[id];
+      c.querySelector(".tool-state span").textContent = t.running ? "Running" : (t.available ? "Idle" : "Planned");
+      c.querySelector(".tool-state .dot").className = "dot" + (t.running ? " running" : "");
+      const box = c.querySelector(".switch input");
+      if (box) box.checked = !!t.running;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ tools not moved yet
+class PlaceholderPage {
+  constructor(t) {
+    const {el: page, body} = pageShell(t.id, t.name, t.summary);
+    this.el = page;
+    const msg = `${esc(t.name)} is planned for Stage ${t.stage}.`;
+    const c = card("Planned");
+    c.append(el(`<p class="dim" style="margin:0 0 6px;line-height:1.5">${msg}</p>`));
+    if (t.features && t.features.length) {
+      c.append(el(`<ul class="features">${t.features.map(f => `<li>${esc(f)}</li>`).join("")}</ul>`));
+    }
+    body.appendChild(new Board(t.id, {v: [c]}, {saved: bat.data.cards[t.id], onSave: (k, d) => bat.saveCards(k, d)}).el);
+  }
+}
+
+// ------------------------------------------------------------------ Settings
+class SettingsPage {
+  constructor() {
+    const {el: page, body} = pageShell("settings", "Settings", "Appearance, cards and information about the app.");
+    this.el = page;
+    const look = card("Appearance");
+    const themes = [["dark", "Dark"], ["midnight", "Midnight"], ["nord", "Nord"], ["light", "Light"], ["sand", "Sand"], ["system", "Same as Windows"]];
+    const row1 = el('<div><div class="label">Theme</div><div class="hint">How the whole app looks. "Same as Windows" follows Windows\' dark or light mode.</div><div class="themes"></div></div>');
+    const mini = t => `<div class="tt-half" data-theme="${t}"><span class="tt-side"></span><span class="tt-main"><span class="tt-card"><span class="tt-dot"></span><span class="tt-line"></span></span><span class="tt-card"><span class="tt-line"></span></span></span></div>`;
+    for (const [id, name] of themes) {
+      const tile = el(`<button class="theme-tile" data-pick="${id}"><div class="tt-prev">${id === "system" ? mini("dark") + mini("light") : mini(id)}</div><span class="tt-name">${esc(name)}</span></button>`);
+      tile.classList.toggle("on", id === (bat.theme || "dark"));
+      tile.onclick = () => {
+        bat.applyTheme(id); bat.call("set_setting", "appearance.theme", id);
+        for (const x of row1.querySelectorAll(".theme-tile")) x.classList.toggle("on", x === tile);
+      };
+      row1.querySelector(".themes").appendChild(tile);
+    }
+    const row2 = el('<div class="set-row"><div class="grow"><div class="label">Accent color</div><div class="hint">Marks what is active or running.</div></div><div class="swatches"></div></div>');
+    const colors = {turquoise: "#14B8A6", blue: "#3B82F6", purple: "#8B5CF6", green: "#22C55E", orange: "#F59E0B", pink: "#EC4899", red: "#EF4444"};
+    for (const [name, color] of Object.entries(colors)) {
+      const b = el(`<button class="swatch" title="${name}" style="background:${color}"></button>`);
+      b.classList.toggle("on", name === (bat.data.accent || "turquoise"));
+      b.onclick = () => {
+        bat.applyAccent(name); bat.call("set_setting", "appearance.accent", name);
+        for (const s of row2.querySelectorAll(".swatch")) s.classList.toggle("on", s === b);
+      };
+      row2.querySelector(".swatches").appendChild(b);
+    }
+    const trayRow = switchRow("Icon in the taskbar corner (tray): a click shows this window, a right-click starts and stops the tools",
+      bat.data.tray !== false, on => { bat.data.tray = on; bat.call("set_setting", "ui.tray", on); });
+    trayRow.classList.add("tray-row");
+    look.append(row1, row2, trayRow);
+    const cards = card("Cards");
+    const row3 = el('<div class="set-row"><div class="grow"><div class="label">Card sizes</div><div class="hint">Drag the gap between two cards to resize them, or a corner to resize both ways. Double-click a gap to reset it.</div></div><button class="btn">Reset all pages</button></div>');
+    row3.querySelector("button").onclick = async () => {
+      if (!await dialog("Put every card on every page back to its default size?", {okText: "Reset"})) return;
+      for (const p of Object.values(bat.pages)) p.board && p.board.resetAll();
+      for (const key of Object.keys(bat.data.cards)) bat.saveCards(key, {});
+      bat.toast("All card sizes are back to the default.", "ok");
+    };
+    cards.append(row3);
+    this.keys = new KeysCard();
+    this.hotkeys = new HotkeysCard();
+    const mons = bat.data.monitors || [];
+    const screensCard = card("Screens");
+    const where = {"main": "The main screen", "all": "All screens"};
+    const srow = el(`<div class="set-row"><div class="grow"><div class="label">"The whole screen" is</div><div class="hint">Where Screen Finder, the Detector and the macro commands look when no area is chosen.
+      ${mons.length > 1 ? `You have ${mons.length} screens; all of them is a little slower to search.` : "You have one screen, so both are the same."}</div></div></div>`);
+    srow.appendChild(seg(Object.values(where), where[bat.data.whole_screen] || where.main, v => {
+      const key = v === where.all ? "all" : "main";
+      bat.data.whole_screen = key; bat.call("set_setting", "ui.whole_screen", key);
+    }));
+    screensCard.append(srow, hintEl(mons.length ? mons.map((m, i) => `Screen ${i + 1}${m.primary ? " (main)" : ""}: ${m.right - m.left} x ${m.bottom - m.top} at (${m.left}, ${m.top}), ${Math.round(m.scale * 100)}%`).join("  ·  ") : ""));
+    const about = card("About");
+    const ab = bat.data.about || {};
+    about.append(el(`<div class="about-text hint" style="line-height:1.6"><b class="about-name">AutoKit ${esc(bat.data.version)}</b><br>
+      <span class="about-by">Made by ${esc(ab.author || "")}</span> &middot; <a href="#" class="about-link" data-place="project">${esc((ab.project || "").replace(/^https:\/\//, ""))}</a><br>
+      <span class="about-license">Free to use, share and change for non-commercial use, with credit (<a href="#" class="about-link" data-place="license">${esc(ab.license || "")}</a>).
+      Selling it, or an app made from it, needs the author's permission.</span><br>
+      This window is drawn by Microsoft Edge (the Chromium engine), in its app mode.<br>
+      Your settings, profiles, pictures and stats are in: <span class="about-data">${esc(ab.data_dir || "")}</span></div>`));
+    for (const a of about.querySelectorAll(".about-link")) a.onclick = e => { e.preventDefault(); bat.call("open_place", a.dataset.place); };
+    const aboutRow = el('<div class="about-btns" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"></div>');
+    const tourBtn = el('<button class="btn">Show the tour again</button>');
+    tourBtn.onclick = () => { bat.show("home"); setTimeout(() => new Tour().start(), 200); };
+    const dataBtn = el('<button class="btn open-data">Open the data folder</button>');
+    dataBtn.onclick = () => bat.call("open_place", "data");
+    aboutRow.append(tourBtn, dataBtn);
+    about.append(aboutRow);
+    this.board = new Board("settings", {v: [{h: [look, {v: [cards, screensCard]}]}, this.hotkeys.el, this.keys.el, about]}, {saved: bat.data.cards.settings, onSave: (k, d) => bat.saveCards(k, d)});
+    body.appendChild(this.board.el);
+  }
+
+  show() { bat.call("keys_watch", true).catch(() => {}); }
+
+  hide() {
+    bat.call("keys_watch", false).catch(() => {});
+    if (this.keys.capturing || this.hotkeys.capturing) bat.call("key_capture_cancel");
+    if (this.hotkeys.capturing) { this.hotkeys.capturing = null; this.hotkeys.render(this.hotkeys.table); }
+  }
+
+  hotkeysChanged(m) { this.hotkeys.render(m.table); }
+
+  keysChanged(data) { this.keys.render(data); }
+
+  handle(m) {
+    if (m.t === "captured") return this.hotkeys.capturing ? this.hotkeys.captured(m) : this.keys.captured(m);
+    if (m.t === "keylight") return this.keys.light(m);
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (bat.api && bat.data) bat.call("page_shown", document.hidden ? null : bat.current).catch(() => {});
+});
+document.addEventListener("DOMContentLoaded", () => bat.start().catch(reportError));

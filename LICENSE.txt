@@ -1,0 +1,48 @@
+AutoKit - Copyright (c) 2026 TheEternalCoder
+https://github.com/TheEternalCoder/AutoKit
+
+AutoKit (AutoKit V2 and AutoKit V1 basic: the source code, the apps, the icon, the
+pictures and the texts) is licensed under the Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0).
+
+  The license (the legal text that counts):
+      https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+  A short summary of it:
+      https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+
+IN SHORT (the legal text above is what counts)
+----------------------------------------------
+You may:
+  * share AutoKit: copy it and give it to others, in any form;
+  * change it, and make your own apps from it;
+as long as you follow these rules:
+  * CREDIT (BY): give credit to TheEternalCoder, link to the license, and say if you
+    changed it. Please give the credit like this, in your app (for example on its
+    About page or start screen) and in its description:
+        Based on AutoKit by TheEternalCoder - https://github.com/TheEternalCoder/AutoKit
+  * NOT FOR MONEY (NC): you may not sell it, or use it mainly to make money.
+  * SHARE ALIKE (SA): if you share a changed version, or an app made from it, it must
+    use this same license (so it is free, gives credit, and cannot be sold either).
+
+
+SELLING, OR OTHER COMMERCIAL USE
+--------------------------------
+Want to sell AutoKit, or an app made from it, or use it in a paid product? Ask
+TheEternalCoder for permission first: open an "Issue" on the project page,
+https://github.com/TheEternalCoder/AutoKit/issues
+
+
+OTHER PEOPLE'S LIBRARIES
+------------------------
+AutoKit uses Python libraries made by other people: pynput, Pillow, NumPy, OpenCV
+(opencv-python), mss and soundcard, and Python itself with Tkinter. The .exe files
+are made with PyInstaller and contain copies of them. Each library keeps its own
+license; this license is only about AutoKit's own work.
+
+
+NO WARRANTY
+-----------
+AutoKit is given as it is, with no warranty of any kind (see section 5 of the legal
+text). You are responsible for how you use it: many online games do not allow auto
+clickers or macros.
