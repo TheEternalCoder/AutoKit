@@ -107,14 +107,18 @@ it is allowed: single-player games, your own games, work and everyday tasks. You
 
 ## License and credit
 
+## License and credit
+
 AutoKit is made by **TheEternalCoder** and shared under
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) (see [LICENSE.txt](LICENSE.txt)).
 
 - ✅ Use it, share it, change it, and make your own free app from it.
+- ✅ Use it anywhere, even at work, and show it in videos and streams, even monetized ones.
+- ✅ Your free app made from it may show ads.
 - ✅ Give credit, in your app (for example on its About page) and in its description:
   **"Based on AutoKit by TheEternalCoder"** with a link to this page.
 - ✅ Share your version under the same license.
-- ❌ Do not sell it or use it to make money without permission.
+- ❌ Do not sell it, or an app made from it, or put it in a paid product, without permission.
   To ask, open an [Issue](https://github.com/TheEternalCoder/AutoKit/issues).
 
 Bugs and ideas are welcome in [Issues](https://github.com/TheEternalCoder/AutoKit/issues) too.
