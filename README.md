@@ -30,6 +30,17 @@ Needs **Windows 10 or 11**. The app is one file: download it and double-click it
 > also warn about auto clickers, because they control the mouse and keyboard. All the code is
 > here to read, and you can run AutoKit from the source code instead.
 
+## Is it safe?
+
+AutoKit is free, has no ads, and all of its code is here to read. Both apps were scanned by about 60 antivirus programs on VirusTotal:
+
+| App | Result |
+|---|---|
+| AutoKit_V2_App.exe | [2 of 67 flagged it](https://www.virustotal.com/gui/file/12de857dabed310bfd71f795bd61a98be951a1f7b8c1afc90db99defc2f4a3e4) |
+| AutoKit_V1_Basic_App.exe | [1 of 61 flagged it](https://www.virustotal.com/gui/file/3c65b28c4063d070568b59c80a9cc5dd7219b469feb789aed1bf8bcf443e8453) |
+
+These few warnings are false alarms that are common for Python apps turned into an .exe with PyInstaller. Microsoft's warning is a machine-learning guess (its name ends in "!ml"), and it has been reported to Microsoft. AutoKit only clicks and presses keys when you start one of its tools, and it does not collect or send any of your data.
+
 ## What AutoKit V2 does
 
 | Tool | What it does | Hotkey |
