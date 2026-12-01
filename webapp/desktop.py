@@ -202,7 +202,18 @@ class Hud:
 
 
 # ============================================================================ the taskbar
-APP_ID = "AutoKit.App"                          # our own group on the taskbar (not Microsoft Edge's)
+def app_id_for(where: str) -> str:
+    """Our own group on the taskbar (not Microsoft Edge's): one for each place AutoKit runs
+    from (each .exe, each source folder). Windows keeps a shortcut for every taskbar id it
+    has seen. When all copies had the same id, the shortcut of a copy that was later moved
+    or deleted took over every AutoKit button: a blank icon, and a pin that started nothing.
+    Now an old copy's leftovers have another id, so they cannot."""
+    import hashlib
+    place = os.path.normcase(os.path.abspath(where))
+    return "AutoKit.App." + hashlib.sha1(place.encode("utf-8")).hexdigest()[:12]
+
+
+APP_ID = app_id_for(sys.executable if paths.FROZEN else str(paths.APP_DIR))
 ICON_FILE = Path(APP_DIR) / "webui" / "icon.ico"
 _PKEY_FMT = "9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"   # PKEY_AppUserModel_*
 _PID = {"relaunch_command": 2, "relaunch_icon": 3, "relaunch_name": 4, "id": 5}

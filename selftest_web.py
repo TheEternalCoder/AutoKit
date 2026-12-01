@@ -2146,6 +2146,16 @@ def release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
         check("the release files are there (README, LICENSE, the guide, the .exe build files)", not missing, f"missing: {missing}")
     part("the release files", files)
 
+    # -- the taskbar id belongs to this copy only (an old, moved copy cannot take over its button)
+    def own_id():
+        from webapp import desktop
+        here = desktop.app_id_for(str(HERE))
+        other = desktop.app_id_for(str(HERE.parent / "another AutoKit copy"))
+        now = desktop.taskbar_value(ctl.window_hwnd, "id")
+        check("the taskbar id belongs to this copy of AutoKit only (old copies cannot take over its button)",
+              now == desktop.APP_ID == here and here != other and here.startswith("AutoKit.App."), f"{now} | another copy: {other}")
+    part("the taskbar id", own_id)
+
     # -- memory, and what the app's log says
     def memory():
         mb = _memory_mb()

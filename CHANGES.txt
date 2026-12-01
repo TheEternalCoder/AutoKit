@@ -14,6 +14,10 @@ V2 - ON GITHUB
    be written, a helper process answers, Edge is there (AutoKit_V2_App.exe --check).
  * The .exe keeps your data in AppData\Roaming\AutoKit (from the source code it stays in
    the "data" folder). Pinning it to the taskbar pins the .exe.
+ * The taskbar: each copy of AutoKit (each .exe, each source folder) has its own taskbar
+   id. Windows remembers a shortcut for every id; when all copies shared one, a copy
+   that was moved or deleted took over the button (a blank icon, and a pin that
+   started nothing).
  * The version is called V2 (no more 2.0.0).
  * The example "When the download finishes" watches your own Downloads folder ("~/Downloads"
    = your user folder's Downloads), so it works without a change.
