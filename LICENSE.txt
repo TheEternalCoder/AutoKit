@@ -25,6 +25,13 @@ as long as you follow these rules:
   * SHARE ALIKE (SA): if you share a changed version, or an app made from it, it must
     use this same license (so it is free, gives credit, and cannot be sold either).
 
+EXTRA PERMISSIONS (given by TheEternalCoder, on top of the license)
+-------------------------------------------------------------------
+  * You may use AutoKit for anything, including at work.
+  * You may show AutoKit in videos and streams, even monetized ones.
+  * A free app made from AutoKit may show ads.
+The "not for money" rule is only about selling AutoKit or an app made from it, or
+putting it in a paid product. For that, ask first.
 
 SELLING, OR OTHER COMMERCIAL USE
 --------------------------------
