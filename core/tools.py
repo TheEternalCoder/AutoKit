@@ -32,8 +32,9 @@ TOOLS = (
         hotkey="f6"),
     ToolInfo(
         "macro", "Macro", "\u25b6", 4,
-        "Write the steps as simple code (clicks, keys, waits, loops, checks) and run them with one key.",
+        "Build the steps as blocks or as simple code (clicks, keys, waits, loops, checks) and run them with one key.",
         ("Record and Stop button that writes the code for you",
+         "Blocks to drag and drop, or a code editor: the same macro both ways",
          "Code editor with live error checks and smart tips",
          "Image and pixel color search, and checks that run in the background",
          "Move the mouse by pixels until it touches a target"),

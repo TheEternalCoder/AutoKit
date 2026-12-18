@@ -68,6 +68,40 @@ def _image_size(data: bytes):
     return None
 
 
+def _readable(data: bytes):
+    """Can the picture really be read? Returns (data, changed): a picture with 16 bits per
+    color becomes a normal one (the searches need 8). Raises LibraryError for a damaged file."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:                       # (without the search libraries Pillow looks at it)
+        from io import BytesIO
+        from PIL import Image
+        try:
+            Image.open(BytesIO(data)).load()
+        except Exception:
+            raise LibraryError("This picture cannot be read: the file is damaged or not complete.") from None
+        return data, False
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and b"IEND" not in data[-64:] and b"IEND" not in data:
+        raise LibraryError("This picture cannot be read: the file is damaged or not complete.")
+    try:
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    except cv2.error:
+        img = None
+    if img is None:
+        raise LibraryError("This picture cannot be read: the file is damaged or not complete.")
+    if img.dtype == np.uint8:
+        return data, False
+    if img.dtype == np.uint16:
+        img = (img // 257).astype(np.uint8)
+    else:
+        img = np.clip(img * 255.0, 0, 255).astype(np.uint8)
+    ok, buf = cv2.imencode(".png", img)
+    if not ok:
+        raise LibraryError("This kind of picture cannot be used. Save it as a normal PNG.")
+    return buf.tobytes(), True
+
+
 class ImageLibrary:
     def __init__(self, folder: Path | None = None):
         self.folder = Path(folder) if folder else paths.sub_dir("images", "library")
@@ -90,8 +124,12 @@ class ImageLibrary:
                         "w": int(it.get("w", 0)), "h": int(it.get("h", 0)), "added": str(it.get("added", ""))}
             except (KeyError, TypeError, ValueError):
                 continue
-            if item["id"] in seen_ids or item["name"].lower() in seen_names or not (self.folder / item["file"]).is_file():
+            if not (self.folder / item["file"]).is_file() or any(i["file"] == item["file"] for i in self._items):
                 continue
+            if item["name"].lower() in seen_names:      # (version 2.0 could give two long names the same end)
+                item["name"] = self.free_name(item["name"])
+            if item["id"] in seen_ids:
+                item["id"] = max(seen_ids) + 1
             seen_ids.add(item["id"])
             seen_names.add(item["name"].lower())
             self._items.append(item)
@@ -148,9 +186,11 @@ class ImageLibrary:
             if base.lower() not in taken:
                 return base
             n = 2
-            while f"{base} {n}".lower() in taken:
+            while True:                     # (a long name is cut, the number is not)
+                name = base[:MAX_NAME - len(f" {n}")].rstrip() + f" {n}"
+                if name.lower() not in taken:
+                    return name
                 n += 1
-            return f"{base} {n}"[:MAX_NAME]
 
     # -- changes ----------------------------------------------------------------------------------
     def add_bytes(self, name: str | None, data: bytes, ext: str = ".png") -> dict:
@@ -160,6 +200,9 @@ class ImageLibrary:
         size = _image_size(data)
         if not size or size[0] < 2 or size[1] < 2:
             raise LibraryError("This is not a picture that can be used (PNG, JPG, BMP or WEBP).")
+        data, changed = _readable(data)
+        if changed:
+            ext = ".png"
         with self._lock:
             number = len(self._items) + 1
             name = self.free_name(name or f"Image {number}")
@@ -289,6 +332,17 @@ def renumber_code(code: str, changes: dict) -> str:
             return m.group(0)
         new = changes[old]
         return m.group(1) + (f'"deleted picture {old}"' if new is None else str(new))
+    return _REF.sub(fix, code)
+
+
+def name_code(code: str, names: dict) -> str:
+    """SearchForImage(3) -> SearchForImage("Enemy"), for a profile: a number is only right in the
+    library of this moment. `names`: {"3": "Enemy"}."""
+    def fix(m):
+        line_start = m.string.rfind("\n", 0, m.start()) + 1
+        if m.group(2) not in names or m.string.count('"', line_start, m.start()) % 2:
+            return m.group(0)
+        return f'{m.group(1)}"{names[m.group(2)]}"'
     return _REF.sub(fix, code)
 
 

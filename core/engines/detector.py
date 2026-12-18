@@ -9,14 +9,23 @@ fire when their state BECOMES true - or, if the rule says so, again and again wh
 stays true (with the rule's cooldown between). Event triggers (a key, a new file, the
 clipboard, a clock time ...) fire once per event.
 
+The actions of a detector run on a thread of their own, so a long one (a Wait, a macro)
+never holds up the other detectors. While its actions run, a detector does not look.
+The detectors can be changed while the engine runs (LiveRules): the ones that stay the
+same just go on.
+
 Everything outside this file (the screen, sounds, windows, the tools, the stopwatch) comes
 through `env` (see webapp/detectorenv.py), so the engine is tested with fakes.
 """
 from __future__ import annotations
 
+import copy
+import datetime
 import fnmatch
 import os
+import queue
 import re
+import threading
 import time
 
 from .. import clock
@@ -69,7 +78,8 @@ TRIGGERS = {
     "idle": {"short": "Away", "group": "You", "name": "You do nothing for a while (or come back)", "every": 1000, "state": True,
              "help": "No mouse and no keyboard for some time.",
              "fields": [F("seconds", "No input for", "number", 300, lo=1, hi=86400, unit="s"),
-                        F("mode", "Fire when", "choice", "you are away", options=["you are away", "you come back"])]},
+                        F("mode", "Fire when", "choice", "you are away", options=["you are away", "you come back"]),
+                        F("own", "AutoKit's own clicks and keys", "choice", "do not count", options=["do not count", "count as yours"])]},
     "key": {"short": "Key", "group": "You", "name": "You press a key", "every": 30, "state": False,
             "help": "A key or a combo, from any window.",
             "fields": [F("key", "Key", "key", "")]},
@@ -127,6 +137,10 @@ ACTIONS = {
         F("do", "Do", "choice", "start", options=["start", "pause", "start or pause", "lap", "reset"])]},
     "timer": {"name": "Timer", "fields": [F("do", "Do", "choice", "start", options=["start", "pause", "reset"])]},
     "screenshot": {"name": "Save a screenshot", "fields": []},
+    "discord": {"name": "Send a Discord message", "fields": [
+        F("text", "Message", "text", "{rule}"),
+        F("shot", "With a picture of", "choice", "the screen", options=["nothing", "the screen", "the window in front"]),
+        F("link", "Discord link", "discord_link")]},
     "wait": {"name": "Wait", "fields": [F("ms", "Wait", "number", 500, lo=1, hi=600000, unit="ms")]},
     "stop": {"name": "Stop", "fields": [
         F("what", "Stop", "choice", "this detector", options=["this detector", "all detectors", "everything (like Esc)"])]},
@@ -183,8 +197,21 @@ class Trigger:
     def check(self) -> bool:
         raise NotImplementedError
 
+    def look(self) -> dict:
+        """For the Test button: what it sees right now, in words.
+        {"yes": would it fire (None = cannot be said), "text": ..., "box": [x, y, w, h] or None}"""
+        return {"yes": None, "text": "", "box": None}
+
     def close(self) -> None:
         pass
+
+
+def _seen(yes, text: str, box=None) -> dict:
+    return {"yes": yes, "text": text, "box": box}
+
+
+def _pct(value) -> str:
+    return f"{value * 100:.0f}%"
 
 
 class ImageTrigger(Trigger):
@@ -206,6 +233,23 @@ class ImageTrigger(Trigger):
             self.detail = f"at {self.spot[0]}x{self.spot[1]} ({hit[2] * 100:.0f}%)"
         return (hit is None) if self.gone else (hit is not None)
 
+    def look(self):
+        box = self.box or self.env.main_box()
+        shot = self.env.grab(box)
+        hit = self.env.find_image(shot, self.variants, self.acc)
+        near = hit or self.env.find_image(shot, self.variants, 0.3)
+        place = None
+        if near is not None:
+            w, h = near[3], near[4]
+            place = [box["left"] + near[0] - w // 2, box["top"] + near[1] - h // 2, w, h]
+        if hit is not None:
+            return _seen(not self.gone, f"The picture is there now, at {box['left'] + hit[0]}x{box['top'] + hit[1]} "
+                                        f"({_pct(hit[2])} the same).", place)
+        text = "The picture is not there now."
+        if near is not None:
+            text += f" The spot that looks most like it is {_pct(near[2])} the same, and your Accuracy is {_pct(self.acc)}."
+        return _seen(self.gone, text, None if self.gone else place)
+
 
 class PixelTrigger(Trigger):
     def __init__(self, rule, p, env):
@@ -225,6 +269,17 @@ class PixelTrigger(Trigger):
         self.detail = "#%02X%02X%02X" % tuple(c)
         return not same if self.neg else same
 
+    def look(self):
+        box = [self.pt[0] - 9, self.pt[1] - 9, 19, 19]
+        c = self.env.pixel(*self.pt)
+        if c is None:
+            return _seen(False, "This point is not on a screen, so its color cannot be read.")
+        off = max(abs(a - b) for a, b in zip(c, self.rgb))
+        same = off <= self.tol
+        text = f"The pixel is #{c[0]:02X}{c[1]:02X}{c[2]:02X} now: " + (
+            "that is your color." if same else f"not your color. It differs by {off:.0f}, and your Tolerance is {self.tol:g}.")
+        return _seen(not same if self.neg else same, text, box)
+
 
 class ColorTrigger(Trigger):
     def __init__(self, rule, p, env):
@@ -240,6 +295,21 @@ class ColorTrigger(Trigger):
             self.spot = (box["left"] + hit[0], box["top"] + hit[1])
             self.detail = f"at {self.spot[0]}x{self.spot[1]}"
         return hit is not None
+
+    def look(self):
+        box = self.box or self.env.main_box()
+        shot = self.env.grab(box)
+        hit = self.env.find_color(shot, self.rgb, self.tol)
+        if hit is not None:
+            x, y = box["left"] + hit[0], box["top"] + hit[1]
+            return _seen(True, f"The color is there now, at {x}x{y}.", [x - 12, y - 12, 25, 25])
+        near = self.env.closest_color(shot, self.rgb)
+        if near is None:
+            return _seen(False, "The color is not there now.")
+        x, y, (r, g, b), off = near
+        x, y = box["left"] + x, box["top"] + y
+        return _seen(False, f"The color is not there now. The closest one is #{r:02X}{g:02X}{b:02X}, at {x}x{y}: it differs "
+                            f"by {off}, and your Tolerance is {self.tol}.", [x - 12, y - 12, 25, 25])
 
 
 class ChangeTrigger(Trigger):
@@ -264,6 +334,18 @@ class ChangeTrigger(Trigger):
             return True
         return False
 
+    def look(self):
+        box = self.box or self.env.main_box()
+        most, last = 0.0, self.env.small_grey(self.env.grab(box))
+        for _ in range(10):
+            if clock.wait_or_stop(self.env.stop, 0.2):
+                break
+            now = self.env.small_grey(self.env.grab(box))
+            most, last = max(most, self.env.changed_part(last, now)), now
+        return _seen(most >= self.need, f"In the last 2 seconds at most {most * 100:.1f}% of it changed at once. "
+                                        f"It fires from {self.need * 100:g}%.",
+                     [box["left"], box["top"], box["width"], box["height"]] if self.box else None)
+
 
 class LoudTrigger(Trigger):
     def __init__(self, rule, p, env, mic=False):
@@ -284,6 +366,13 @@ class LoudTrigger(Trigger):
         self.since = None
         return False
 
+    def look(self):
+        most, end = 0.0, clock.perf() + 2.0
+        while clock.perf() < end and not clock.wait_or_stop(self.env.stop, 0.05):
+            most = max(most, self.meter.peak())
+        return _seen(most >= self.level, f"The loudest sound of the last 2 seconds was {_pct(most)}. "
+                                         f"It fires above {_pct(self.level)}.")
+
     def close(self):
         self.meter.close()
 
@@ -302,6 +391,13 @@ class SoundMatchTrigger(Trigger):
         score = self.listener.best_since_last()
         self.detail = f"{score * 100:.0f}% similar"
         return score >= self.need
+
+    def look(self):
+        best, end = 0.0, clock.perf() + 5.0
+        while clock.perf() < end and best < self.need and not clock.wait_or_stop(self.env.stop, 0.1):
+            best = max(best, self.listener.best_since_last())
+        return _seen(best >= self.need, f"The most similar sound it heard was {_pct(best)} similar. "
+                                        f"It fires from {_pct(self.need)}. (Play the sound while the test runs.)")
 
     def close(self):
         self.listener.close()
@@ -324,17 +420,31 @@ class WindowTrigger(Trigger):
         self.detail = self.env.active_title()[:60]
         return front if self.mode == "comes to the front" else not front
 
+    def look(self):
+        title = self.env.active_title() or "(no title)"
+        if self.mode in ("opens", "closes"):
+            there = self.env.window_exists(self.text)
+            return _seen(there == (self.mode == "opens"),
+                         f'A window with "{self.text}" in its title is open now.' if there else
+                         f'No open window has "{self.text}" in its title. The window in front is "{title[:60]}".')
+        front = self.text.lower() in title.lower()
+        return _seen(front == (self.mode == "comes to the front"), f'The window in front is "{title[:60]}" now: '
+                     + ("yes, that is it." if front else f'its title does not have "{self.text}".'))
+
 
 class IdleTrigger(Trigger):
     def __init__(self, rule, p, env):
         super().__init__(rule, p, env)
         self.secs = _num(rule, p.get("seconds", 300), 1, 86400, "the time")
         self.back = p.get("mode") == "you come back"
+        # (a detector made before version 2.1 has no "own": there they counted, so a detector
+        # "away for 5 minutes: press a key" pressed it every 5 minutes. It still does.)
+        self.own = not self.back and p.get("own", "count as yours") == "count as yours"
         self.was_idle = False
         self.fire_at_start = not self.back
 
     def check(self):
-        idle = self.env.idle_seconds()
+        idle = self.env.idle_seconds(self.own)
         self.detail = f"no input for {idle:.0f} s"
         if not self.back:
             return idle >= self.secs
@@ -346,6 +456,11 @@ class IdleTrigger(Trigger):
             return True
         return False
 
+    def look(self):
+        return _seen(None, f"The last input was {self.env.idle_seconds(self.own):.0f} s ago"
+                     + ("" if self.own else " (AutoKit's own clicks do not count)") + ". "
+                     + (f"It fires when you come back after {self.secs:g} s." if self.back else f"It fires after {self.secs:g} s."))
+
 
 class KeyTrigger(Trigger):
     state = False
@@ -354,10 +469,20 @@ class KeyTrigger(Trigger):
         super().__init__(rule, p, env)
         if not p.get("key"):
             raise RuleError(f'"{rule}": choose the key.')
-        self.combo = env.watch_key(p["key"], rule)
+        self.watch = env.watch_key(p["key"], rule)
 
     def check(self):
-        return self.env.key_pressed(self.combo)
+        return self.env.key_pressed(self.watch)
+
+    def look(self):
+        end = clock.perf() + 6.0
+        while clock.perf() < end and not clock.wait_or_stop(self.env.stop, 0.03):
+            if self.env.key_pressed(self.watch):
+                return _seen(True, "It saw your key.")
+        return _seen(False, "The key was not pressed in 6 seconds.")
+
+    def close(self):
+        self.env.unwatch_key(self.watch)
 
 
 class TimeTrigger(Trigger):
@@ -383,6 +508,16 @@ class TimeTrigger(Trigger):
             return True
         return False
 
+    def look(self):
+        now = datetime.datetime.fromtimestamp(self.env.wall())
+        for ahead in range(8):
+            day = (now + datetime.timedelta(days=ahead)).replace(hour=self.hm[0], minute=self.hm[1], second=0, microsecond=0)
+            if day > now and day.weekday() in self.days:
+                name = {0: "today", 1: "tomorrow"}.get(ahead) or "on " + ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+                                                                          "Saturday", "Sunday")[day.weekday()]
+                return _seen(None, f"It is {now:%H:%M} now. It fires next {name} at {day:%H:%M}.")
+        return _seen(None, f"It is {now:%H:%M} now.")
+
 
 class EveryTrigger(Trigger):
     state = False
@@ -395,9 +530,14 @@ class EveryTrigger(Trigger):
     def check(self):
         now = clock.perf()
         if now >= self.next:
-            self.next = max(self.next + self.gap, now)
+            self.next += self.gap
+            if self.next <= now:                   # a time was missed (the computer slept): not two at once
+                self.next = now + self.gap
             return True
         return False
+
+    def look(self):
+        return _seen(None, f"It fires every {self.gap / 60:g} minutes, counted from the start of the Detector.")
 
 
 class ProcessTrigger(Trigger):
@@ -415,13 +555,24 @@ class ProcessTrigger(Trigger):
         running = self.name in self.env.process_names()
         return not running if self.closes else running
 
+    def look(self):
+        names = self.env.process_names()
+        running = self.name in names
+        text = f"{self.name} is running now." if running else f"{self.name} is not running now."
+        if not running:
+            stem = self.name.rsplit(".", 1)[0]
+            near = sorted((n for n in names if stem and (stem in n or (len(n) > 7 and n.rsplit(".", 1)[0] in stem))), key=len)[:3]
+            if near:
+                text += " These programs are: " + ", ".join(near) + "."
+        return _seen(running != self.closes, text)
+
 
 class FileTrigger(Trigger):
     state = False
 
     def __init__(self, rule, p, env):
         super().__init__(rule, p, env)
-        self.folder = str(p.get("folder") or "").strip().strip('"')
+        self.folder = os.path.expandvars(os.path.expanduser(str(p.get("folder") or "").strip().strip('"')))   # (~ = your user folder)
         if not self.folder or not os.path.isdir(self.folder):
             raise RuleError(f'"{rule}": the folder does not exist: {self.folder or "(empty)"}')
         self.pattern = str(p.get("pattern") or "*").strip() or "*"
@@ -449,6 +600,11 @@ class FileTrigger(Trigger):
             self.detail = new[0] + (f" (+{len(new) - 1} more)" if len(new) > 1 else "")
         return bool(new)
 
+    def look(self):
+        n = len(self._scan())
+        return _seen(None, f"The folder has {n} file{'s' if n != 1 else ''} like {self.pattern} now. It fires when "
+                     + ("one appears or changes." if self.changes else "a new one appears."))
+
 
 class ClipboardTrigger(Trigger):
     state = False
@@ -469,6 +625,13 @@ class ClipboardTrigger(Trigger):
         self.detail = clip[:40]
         return self.text.lower() in clip.lower()
 
+    def look(self):
+        if not self.text:
+            return _seen(None, "It fires when you copy something.")
+        has = self.text.lower() in (self.env.clipboard_text() or "").lower()
+        return _seen(None, f'What you copied last {"has" if has else "does not have"} "{self.text}" in it. '
+                           "It fires when you copy something that has it.")
+
 
 class InternetTrigger(Trigger):
     def __init__(self, rule, p, env):
@@ -479,6 +642,10 @@ class InternetTrigger(Trigger):
     def check(self):
         online = self.env.online()
         return online if self.back else not online
+
+    def look(self):
+        online = self.env.online_now()
+        return _seen(online == self.back, "The internet works now." if online else "There is no internet now.")
 
 
 class CpuTrigger(Trigger):
@@ -499,6 +666,12 @@ class CpuTrigger(Trigger):
         self.since = None
         return False
 
+    def look(self):
+        self.env.cpu_percent()
+        clock.wait_or_stop(self.env.stop, 1.0)
+        use = self.env.cpu_percent()
+        return _seen(None, f"The processor is {use:.0f}% busy now. It fires at {self.pct:g}% for {self.secs:g} s.")
+
 
 class BatteryTrigger(Trigger):
     def __init__(self, rule, p, env):
@@ -513,6 +686,12 @@ class BatteryTrigger(Trigger):
         pct, plugged = b
         self.detail = f"battery {pct}%" + (" (charging)" if plugged else "")
         return (not plugged) if self.unplug else (pct < self.pct and not plugged)
+
+    def look(self):
+        b = self.env.battery()
+        if b is None:
+            return _seen(False, "This computer has no battery, so this detector never fires.")
+        return _seen(self.check(), f"The battery has {b[0]}% and the charger is {'plugged in' if b[1] else 'not plugged in'}.")
 
 
 class AppTrigger(Trigger):
@@ -533,6 +712,12 @@ class AppTrigger(Trigger):
                 self.detail = tool or ""
         return fired
 
+    def look(self):
+        return _seen(None, f"It fires when {self.event} in AutoKit.")
+
+    def close(self):
+        self.env.drop_app_events(self.queue)
+
 
 TRIGGER_CLASSES = {"image": ImageTrigger, "pixel": PixelTrigger, "color": ColorTrigger, "change": ChangeTrigger,
                    "loud": LoudTrigger, "mic": lambda r, p, e: LoudTrigger(r, p, e, mic=True),
@@ -544,9 +729,14 @@ TRIGGER_CLASSES = {"image": ImageTrigger, "pixel": PixelTrigger, "color": ColorT
 
 # ================================================================== rules
 class Rule:
-    def __init__(self, cfg: dict, env):
+    """One detector that is on. `old`: the same detector before a small change (see
+    run_detector): when it watches for the same thing, it goes on where the old one was."""
+
+    def __init__(self, cfg: dict, env, old: "Rule | None" = None):
+        self.cfg = copy.deepcopy(cfg)
+        self.id = cfg.get("id")
         self.name = str(cfg.get("name") or "Detector").strip()[:40] or "Detector"
-        kind = cfg.get("trigger", {}).get("type")
+        kind = (cfg.get("trigger") or {}).get("type")
         if kind not in TRIGGER_CLASSES:
             raise RuleError(f'"{self.name}": choose what to watch for.')
         self.kind = kind
@@ -555,21 +745,37 @@ class Rule:
         self.cooldown = _num(self.name, cfg.get("cooldown", 1) or 0, 0, 86400, "the cooldown")
         self.repeat = cfg.get("repeat") == "again and again while it is true"
         self.max_times = int(_num(self.name, cfg.get("max_times", 0) or 0, 0, 1_000_000, "the number of times"))
+        self.only = str(cfg.get("only") or "").strip().lower()      # works only while this window is in front
         self.actions = [a for a in (cfg.get("actions") or []) if isinstance(a, dict) and a.get("type") in ACTIONS][:MAX_ACTIONS]
         if not self.actions:
             raise RuleError(f'"{self.name}": add at least one thing to do.')
         for a in self.actions:
             env.check_action(a, self.name)
-        self.trigger = TRIGGER_CLASSES[kind](self.name, cfg.get("trigger") or {}, env)
-        self.next = clock.perf()
         self.last = None            # the state at the last check (None = not checked yet)
         self.fired_at = -1e9
         self.times = 0
+        self.next = clock.perf()
+        if old is not None and old.cfg.get("trigger") == cfg.get("trigger"):
+            self.trigger, old.trigger = old.trigger, None
+            self.trigger.rule = self.name
+            self.last, self.fired_at, self.times, self.next = old.last, old.fired_at, old.times, old.next
+        else:
+            self.trigger = TRIGGER_CLASSES[kind](self.name, cfg.get("trigger") or {}, env)
+        self.busy = False           # its actions are running (on their own thread)
+        self.stop = None            # ... this ends them
+        self.thread = None
+        self.io = None
 
-    def due_check(self, now: float) -> bool:
+    def due_check(self, now: float, env=None) -> bool:
         """Checks the trigger; True if the actions should run now."""
         self.next = now + self.every
         t = self.trigger
+        if self.only and env is not None and not env.in_front(self.only):
+            if t.state:
+                self.last = None    # when the window is back, it starts to look as if it was new
+            else:
+                t.check()           # what happens meanwhile does not count later
+            return False
         cond = bool(t.check())
         last, self.last = self.last, cond
         if not cond:
@@ -580,41 +786,157 @@ class Rule:
             if last and not self.repeat:
                 return False
         if now - self.fired_at < self.cooldown:
+            if t.state and not last:
+                self.last = last    # too soon after the last time: it fires when the cooldown is over (if still true)
             return False
         return True
+
+    def close(self) -> None:
+        if self.stop is not None:
+            self.stop.set()         # its actions end too
+        if self.trigger is not None:
+            try:
+                self.trigger.close()
+            except Exception:
+                pass
+
+
+class LiveRules:
+    """The page (or a macro) changed the detectors while they run: the engine picks it up."""
+
+    def __init__(self):
+        self._box: queue.SimpleQueue = queue.SimpleQueue()
+
+    def put(self, rule_cfgs: list) -> None:
+        self._box.put(copy.deepcopy(rule_cfgs))
+
+    def take(self):
+        """The newest list, or None when nothing changed."""
+        out = None
+        while True:
+            try:
+                out = self._box.get_nowait()
+            except queue.Empty:
+                return out
 
 
 def check_rules(rule_cfgs, env) -> None:
     """Builds every rule once (with `env` in its checking mode: nothing is opened) and closes
     it again: a detector set up wrong is told BEFORE the start. Raises RuleError."""
     for rc in rule_cfgs:
-        rule = Rule(rc, env)
-        try:
-            rule.trigger.close()
-        except Exception:
-            pass
+        Rule(rc, env).close()
+
+
+def look_once(rule_cfg: dict, env) -> dict:
+    """The Test button: what does this detector see right now? (Its actions do not run.)"""
+    rule = Rule(dict(rule_cfg, actions=rule_cfg.get("actions") or [{"type": "wait", "ms": 1}]), env)
+    try:
+        env.rules_changed([rule])
+        out = rule.trigger.look()
+        if rule.only:
+            front = env.in_front(rule.only)
+            out["text"] += (f' It only works while "{rule_cfg["only"].strip()}" is in front'
+                            + (" (it is)." if front else f' (now it is "{(env.active_title() or "")[:40]}").'))
+        return out
+    finally:
+        rule.close()
+        env.finished()
 
 
 def run_detector(cfg: dict, stop, io, report, env) -> dict:
-    """cfg: {"rules": [rule configs that are on]}. Runs until stopped (or until every rule is done)."""
-    rules = []
+    """cfg: {"rules": [rule configs that are on], "live": LiveRules or None}. Runs until
+    stopped (or until every rule is done)."""
+    live = cfg.get("live")
+    rules: list = []                 # the detectors that watch
+    done: list = []                  # ... and the configs of those that are finished
+    over: queue.SimpleQueue = queue.SimpleQueue()      # (rule, what its actions gave back)
+    ended = clock.LinkedStop(stop)   # the end of this run (Esc, Stop, "all detectors")
+    fired = 0
+    problem = ""
+
+    def act(rule):
+        result = None
+        try:
+            result = env.run_actions(rule, rule.io, rule.stop, report)
+        except Exception as exc:
+            report.log(0, f"           {rule.name}: {exc}")
+        finally:
+            over.put((rule, result))
+
+    def change(cfgs):
+        """New settings while it runs: keep what stayed the same, (re)make the rest."""
+        nonlocal rules, done, problem
+        left, keep, problem = list(rules), [], ""
+        done = [d for d in done if d in cfgs]
+        for rc in cfgs:
+            if rc in done:
+                continue
+            rule = next((r for r in left if r.cfg == rc), None)
+            if rule is None:
+                old = next((r for r in left if r.id and r.id == rc.get("id")), None)
+                try:
+                    rule = Rule(rc, env, old)
+                except RuleError as exc:             # half filled in: not used until it is complete
+                    problem = problem or str(exc)
+                    continue
+                if old is not None:
+                    left.remove(old)
+                    old.close()
+            else:
+                left.remove(rule)
+            keep.append(rule)
+        for r in left:
+            r.close()
+        rules = keep
+        env.rules_changed(rules)
+
+    def tell(force=False, **more):
+        report.progress(watching=len(rules), fired=fired, problem=problem, **more)
+        if force:
+            report.pump(force=True)
+
     try:
         for rc in cfg["rules"]:
             rules.append(Rule(rc, env))
         if not rules:
             raise RuleError("Turn on at least one detector.")
-        env.started(rules)
-        fired = 0
-        report.progress(watching=len(rules), fired=0)
-        while not stop.is_set() and rules:
+        env.rules_changed(rules)
+        tell()
+        all_over = False
+        while not stop.is_set() and not all_over and (rules or problem):
+            cfgs = live.take() if live is not None else None
+            if cfgs is not None:
+                change(cfgs)
+                tell()
+                continue
+            while True:                              # detectors whose actions have ended
+                try:
+                    rule, result = over.get_nowait()
+                except queue.Empty:
+                    break
+                rule.busy = False
+                if result == "stop_all_rules":
+                    all_over = True
+                elif rule in rules and (result == "stop_rule" or (rule.max_times and rule.times >= rule.max_times)):
+                    rules.remove(rule)
+                    done.append(rule.cfg)
+                    rule.close()
+                    tell()
+                    if rules:
+                        report.log(0, f"  {time.strftime('%H:%M:%S')}  {rule.name} is done.")
+            if all_over or not (rules or problem):
+                continue
             now = clock.perf()
-            rule = min(rules, key=lambda r: r.next)
-            if rule.next > now:
-                if clock.wait_or_stop(stop, min(rule.next - now, 0.5)):
+            free = [r for r in rules if not r.busy]
+            rule = min(free, key=lambda r: r.next, default=None)
+            if rule is None or rule.next > now:
+                report.pump()                        # what the actions wrote in the log meanwhile
+                wait = min(rule.next - now, 0.3) if rule is not None else 0.3
+                if clock.wait_or_stop(stop, min(wait, 0.015) if len(free) < len(rules) else wait):
                     break
                 continue
             try:
-                hit = rule.due_check(now)
+                hit = rule.due_check(now, env)
             except RuleError:
                 raise
             except Exception as exc:          # one rule's problem is logged, the others go on
@@ -626,34 +948,32 @@ def run_detector(cfg: dict, stop, io, report, env) -> dict:
             rule.fired_at = clock.perf()
             rule.times += 1
             fired += 1
+            env.count(rule.name)
             detail = f" ({rule.trigger.detail})" if rule.trigger.detail else ""
             report.log(0, f"{time.strftime('%H:%M:%S')}  {rule.name}{detail}")
-            result = env.run_actions(rule, io, stop, report)
-            report.progress(watching=len(rules), fired=fired, last=rule.name)
-            report.pump(force=True)
-            if result == "stop_all_rules":
-                break
-            if result == "stop_rule" or (rule.max_times and rule.times >= rule.max_times):
-                rule.trigger.close()
-                rules.remove(rule)
-                if rules:
-                    report.log(0, f"  {time.strftime('%H:%M:%S')}  {rule.name} is done.")
+            tell(force=True, last=rule.name)
+            rule.busy, rule.stop = True, clock.LinkedStop(ended)
+            rule.io = rule.io or env.new_io(io)
+            rule.thread = threading.Thread(target=act, args=(rule,), name=f"detector-{rule.name}", daemon=True)
+            rule.thread.start()
         return {"fired": fired}
     finally:
+        ended.set()
         for r in rules:
+            r.close()
+        end = clock.perf() + 2.0
+        for r in rules:
+            if r.thread is not None:
+                r.thread.join(max(0.0, end - clock.perf()))     # its actions let go of their keys
+        env.finished()
+        for one in [io] + [r.io for r in rules if r.io is not None]:
             try:
-                r.trigger.close()
+                one.release_all()
             except Exception:
                 pass
-        env.finished()
-        try:
-            io.release_all()
-        except Exception:
-            pass
 
 
 # keep the names used by the page in one place
 def schema() -> dict:
     return {"triggers": TRIGGERS, "actions": ACTIONS,
             "groups": ["Screen", "Sound", "Windows", "You", "Time", "Computer", "This app"]}
-

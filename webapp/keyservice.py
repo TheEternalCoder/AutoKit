@@ -179,7 +179,8 @@ class KeyService:
             if isinstance(c, dict) and keys.norm(c.get("label")) not in have and _free(c.get("label"), reg):
                 cfg["combos"].append(c)
                 added.append(str(c.get("label")))
-        for n, lab in (part.get("labels") or {}).items():
+        labels = part.get("labels")
+        for n, lab in (labels if isinstance(labels, dict) else {}).items():
             if n not in cfg["labels"] and reg.info(n) is not None and _free(lab, reg):
                 cfg["labels"][n] = lab
                 added.append(str(lab))

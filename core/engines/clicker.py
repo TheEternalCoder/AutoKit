@@ -78,10 +78,28 @@ def countdown(seconds: int, stop, report) -> bool:
     return stop.is_set()
 
 
+def wait_for_gate(gate, stop, report, deadline, waited: float) -> float:
+    """AFK mode: the window it works in is not in front. Waits until it is (or until the run
+    ends). Returns how long it has waited in all, in seconds."""
+    if gate():
+        return waited
+    t0 = clock.perf()
+    report.progress(waiting=True, waited=waited)
+    while not stop.is_set() and not gate() and not (deadline and clock.perf() >= deadline):
+        if clock.wait_or_stop(stop, 0.1):
+            break
+        report.pump()                # (the status "Waiting ..." may still be held back)
+    waited += clock.perf() - t0
+    report.progress(waiting=False, waited=waited)
+    return waited
+
+
 def run_clicker(cfg: dict, stop, io, report, rng=None) -> dict:
     rng = rng or random.Random()
     clicks = 0
     skipped = 0  # clicks not made because the mouse was over AutoKit itself
+    waited = 0.0  # seconds that the window of the AFK mode was not in front
+    gate = cfg.get("gate")
     started = clock.perf()
     try:
         if cfg["start_delay"] > 0 and countdown(cfg["start_delay"], stop, report):
@@ -102,6 +120,10 @@ def run_clicker(cfg: dict, stop, io, report, rng=None) -> dict:
                 break
             if repeat is not None and clicks >= repeat:
                 break
+            if gate is not None:
+                waited = wait_for_gate(gate, stop, report, deadline, waited)
+                if stop.is_set() or (deadline and clock.perf() >= deadline):
+                    break
             t0 = clock.perf()
             home = None
             if pos is not None:
@@ -131,12 +153,12 @@ def run_clicker(cfg: dict, stop, io, report, rng=None) -> dict:
             if repeat is not None and clicks >= repeat:
                 break
             wait = vary(rng, interval_ms, cfg["variation_pct"]) / 1000.0
-            if burst and clicks % burst["clicks"] == 0:
+            if burst and made and clicks % burst["clicks"] == 0:
                 wait = max(wait, burst["pause_ms"] / 1000.0)
             if from_end:
                 t0 = clock.perf()           # the clicks are over: the interval starts now
             if clock.wait_or_stop(stop, wait - (clock.perf() - t0)):
                 break
-        return {"clicks": clicks, "skipped": skipped, "elapsed": clock.perf() - started}
+        return {"clicks": clicks, "skipped": skipped, "waited": waited, "elapsed": clock.perf() - started}
     finally:
         io.release_all()

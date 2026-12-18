@@ -14,11 +14,11 @@ import subprocess
 import sys
 from pathlib import Path
 import threading
-import time
 
 log = logging.getLogger(__name__)
 IS_WINDOWS = sys.platform == "win32"
 from core import paths  # noqa: E402
+from core.winapi import windll  # noqa: E402
 APP_DIR = str(paths.RES_DIR)          # the app's own files (inside the .exe: its unpacked folder)
 
 
@@ -35,29 +35,136 @@ def child_command(module: str, *args: str) -> list:
 from core.winutil import get_clipboard, set_clipboard  # noqa: E402,F401  (kept here for the app)
 
 
+# ---------------------------------------------------------------------------- "Save as"
+def ask_where_to_save(hwnd, name: str, about: str, ext: str):
+    """Windows' own "Save as" window. The place you choose, or None when you cancel."""
+    import ctypes
+    import re
+    from ctypes import wintypes as w
+
+    class OPENFILENAME(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("owner", w.HWND), ("instance", w.HINSTANCE), ("filter", w.LPCWSTR), ("custom_filter", w.LPWSTR),
+                    ("custom_filter_max", w.DWORD), ("filter_index", w.DWORD), ("file", w.LPWSTR), ("file_max", w.DWORD), ("file_title", w.LPWSTR),
+                    ("file_title_max", w.DWORD), ("folder", w.LPCWSTR), ("title", w.LPCWSTR), ("flags", w.DWORD), ("file_offset", w.WORD),
+                    ("file_extension", w.WORD), ("default_ext", w.LPCWSTR), ("cust_data", w.LPARAM), ("hook", ctypes.c_void_p),
+                    ("template", w.LPCWSTR), ("reserved1", ctypes.c_void_p), ("reserved2", w.DWORD), ("flags_ex", w.DWORD)]
+    try:
+        ctypes.OleDLL("ole32").CoInitializeEx(None, 2)        # (the folders in that window need it on this thread)
+    except OSError:
+        pass
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", str(name)).strip(" .")[:150] or "AutoKit"
+    path = ctypes.create_unicode_buffer(name, 4096)
+    kinds = ctypes.create_unicode_buffer(f"{about} (*{ext})\0*{ext}\0All files (*.*)\0*.*\0\0")
+    ask = OPENFILENAME(size=ctypes.sizeof(OPENFILENAME), owner=hwnd, filter=ctypes.cast(kinds, w.LPCWSTR), file=ctypes.cast(path, w.LPWSTR),
+                       file_max=4096, default_ext=ext.lstrip("."),
+                       flags=0x00080000 | 0x2 | 0x4 | 0x8 | 0x800)       # the modern window, asks before it replaces a file, no "read only" box ...
+    dialogs = windll.comdlg32
+    dialogs.GetSaveFileNameW.argtypes = [ctypes.c_void_p]
+    if dialogs.GetSaveFileNameW(ctypes.byref(ask)):
+        return path.value
+    problem = dialogs.CommDlgExtendedError()
+    if problem:
+        raise OSError(f"Windows could not show its \"Save as\" window (error {problem})")
+    return None
+
+
 # ---------------------------------------------------------------------------- our window
+def _command(hwnd, what: int) -> None:
+    """The window does it itself, like with the buttons of its title bar (WM_SYSCOMMAND). When
+    AutoKit does it from outside (ShowWindow), Windows loses the picture of pywebview's browser part
+    now and then: the window comes back black."""
+    import ctypes
+    windll.user32.SendMessageTimeoutW(hwnd, 0x0112, what, 0, 0x0002, 1500, ctypes.byref(ctypes.c_size_t()))     # (not for ever)
+
+
 def minimize(hwnd) -> bool:
+    """Steps aside. True if it did: then (and only then) `restore` brings it back. False when
+    the window was minimized already: it must not jump to the front later."""
     if not (IS_WINDOWS and hwnd):
         return False
-    import ctypes
-    return bool(ctypes.windll.user32.ShowWindow(hwnd, 6))      # SW_MINIMIZE
+    user32 = windll.user32
+    if user32.IsIconic(hwnd) or not user32.IsWindowVisible(hwnd):
+        return False
+    _command(hwnd, 0xF020)                                      # SC_MINIMIZE
+    if not user32.IsIconic(hwnd):                               # (it did not listen)
+        user32.ShowWindow(hwnd, 6)
+    return True
 
 
 def restore(hwnd) -> None:
+    """Back again after `minimize` (nothing happens if you brought it back yourself)."""
     if not (IS_WINDOWS and hwnd):
         return
-    import ctypes
-    user32 = ctypes.windll.user32
+    if windll.user32.IsIconic(hwnd):
+        show(hwnd)
+
+
+def show(hwnd) -> None:
+    """Our window in front, whatever it was doing."""
+    if not (IS_WINDOWS and hwnd):
+        return
+    user32 = windll.user32
     if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, 9)                              # SW_RESTORE
+        _command(hwnd, 0xF120)                                  # SC_RESTORE
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)
     user32.SetForegroundWindow(hwnd)
+
+
+def in_front(hwnd) -> bool:
+    return bool(IS_WINDOWS and hwnd and windll.user32.GetForegroundWindow() == hwnd)
+
+
+# ---------------------------------------------------------------------------- its place
+def placement(hwnd):
+    """{"rect": [left, top, right, bottom] of the window when it is not maximized,
+    "maximized": bool, "minimized": bool} in real pixels, or None."""
+    if not (IS_WINDOWS and hwnd):
+        return None
+    import ctypes
+    from ctypes import wintypes
+    u = windll.user32
+    if not u.IsWindow(wintypes.HWND(hwnd)):
+        return None
+    minimized, maximized = bool(u.IsIconic(wintypes.HWND(hwnd))), bool(u.IsZoomed(wintypes.HWND(hwnd)))
+    r = wintypes.RECT()
+    u.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r))
+    return {"rect": [r.left, r.top, r.right, r.bottom], "maximized": maximized, "minimized": minimized}
+
+
+def inside(hwnd):
+    """[left, top, right, bottom] of the part of the window that shows the page (real pixels)."""
+    import ctypes
+    from ctypes import wintypes
+    r, p = wintypes.RECT(), wintypes.POINT(0, 0)
+    windll.user32.GetClientRect(hwnd, ctypes.byref(r))
+    windll.user32.ClientToScreen(hwnd, ctypes.byref(p))
+    return [p.x, p.y, p.x + r.right, p.y + r.bottom]
+
+
+def move_window(hwnd, rect) -> None:
+    """Puts our window at [left, top, right, bottom] (real pixels), without taking the focus."""
+    if IS_WINDOWS and hwnd:
+        from ctypes import wintypes
+        left, top, right, bottom = (int(v) for v in rect)
+        windll.user32.SetWindowPos(wintypes.HWND(hwnd), None, left, top, right - left, bottom - top, 0x0014)
+
+
+def window_scale(hwnd) -> float:
+    """1.25 on a screen that Windows shows at 125%."""
+    if not (IS_WINDOWS and hwnd):
+        return 1.0
+    from ctypes import wintypes
+    try:
+        return max(0.5, windll.user32.GetDpiForWindow(wintypes.HWND(hwnd)) / 96.0)
+    except AttributeError:
+        return 1.0
 
 
 def close(hwnd) -> None:
     """Close our window like its X button (the app then saves and ends)."""
     if IS_WINDOWS and hwnd:
-        import ctypes
-        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
 
 
 # ---------------------------------------------------------------------------- the picking layer
@@ -254,7 +361,7 @@ def _property_store(hwnd):
         ctypes.OleDLL("ole32").CoInitializeEx(None, 2)       # this thread talks to COM
     except OSError:
         pass
-    shell32 = ctypes.windll.shell32
+    shell32 = windll.shell32
     shell32.SHGetPropertyStoreForWindow.argtypes = [wt.HWND, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
     store = ctypes.c_void_p()
@@ -325,10 +432,9 @@ def set_window_icon(hwnd) -> bool:
         return False
     import ctypes
     from ctypes import wintypes as wt
-    u = ctypes.windll.user32
+    u = windll.user32
     u.LoadImageW.restype = wt.HANDLE
     u.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
-    u.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.c_void_p]
     done = False
     for which, metric in ((0, 49), (1, 11)):            # ICON_SMALL: SM_CXSMICON, ICON_BIG: SM_CXICON
         size = u.GetSystemMetrics(metric)

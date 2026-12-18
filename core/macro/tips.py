@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from .lexer import code_part
 from .parser import (AlwaysBlock, Assign, Binary, CallStmt, Const, Function, If, Lock, Loop, Problem, Repeat,
                      Together, Var, While)
 from .values import Position
@@ -13,15 +14,8 @@ _WAIT_MS = re.compile(r"\bwait\(\s*(\d{4,})\s*\)", re.I)
 
 
 def _code(line: str) -> str:
-    """The code part of a line (no note, no spaces around)."""
-    out, in_text = [], False
-    for ch in line:
-        if ch == '"':
-            in_text = not in_text
-        if ch == "#" and not in_text:
-            break
-        out.append(ch)
-    return "".join(out).strip()
+    """The code part of a line (no note, no spaces around). A color is not a note."""
+    return code_part(line)
 
 
 def _children(s):

@@ -37,6 +37,24 @@ def _defaults() -> dict:
             "format": "full", "overlays": []}
 
 
+def _whole(value, default: int = 0) -> int:
+    """A whole number from a saved file, or the default if the file was damaged."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or abs(value) > 1e15:
+        return default
+    return int(value)
+
+
+def _session(s):
+    """One line of the stopwatch history, or None if it is damaged."""
+    if not isinstance(s, dict) or _whole(s.get("n"), 0) < 1:
+        return None
+    start, end = s.get("start"), s.get("end")
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= t < 4e9 for t in (start, end)):
+        return None
+    return {"n": _whole(s["n"]), "start": start, "end": end, "ms": max(0, _whole(s.get("ms"))),
+            "laps": max(0, _whole(s.get("laps")))}
+
+
 def new_overlay(n: int) -> dict:
     """A new overlay: like the old stopwatch window (a grey square, top right)."""
     return {"id": f"o{int(time.time() * 1000) % 10_000_000}{n}", "name": f"Overlay {n}", "on": True,
@@ -61,6 +79,7 @@ class TimingService:
         self.sw_started = None          # wall time of the session's first start
         self.sw_entry = None            # its number in the history
         self.laps: list = []            # [{n, lap_ms, total_ms}]
+        self.sw_deleted = None          # you deleted this session's line: the time it had then
         # history
         self.history_path = paths.sub_dir("timing") / "history.json"
         self.history = []
@@ -105,7 +124,7 @@ class TimingService:
         try:
             total = (int(float(t.get("h") or 0)) * 3600 + int(float(t.get("m") or 0)) * 60
                      + float(t.get("s") or 0)) * 1000
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 0.0
         return max(0.0, min(total, 100 * 3600 * 1000))
 
@@ -137,6 +156,9 @@ class TimingService:
             return {"ok": False, "message": "Unknown hotkey."}
         combo = normalize_combo(str(combo or "")) if combo else ""
         if combo:
+            problem = self.ctl.hotkey_problem(combo)
+            if problem:
+                return {"ok": False, "message": problem}
             owner = self.ctl.hotkeys.find_conflict(combo)
             owner = [o for o in owner if o != name]
             if owner:
@@ -146,7 +168,7 @@ class TimingService:
             self.ctl.hotkeys.unregister(name)
         self.ctl.settings.set("hotkeys." + name, combo or "none")
         self._changed()
-        changed = getattr(self.ctl, "_hotkeys_changed", None)
+        changed = getattr(self.ctl, "hotkeys_changed", None)
         if changed:
             changed()                    # Settings > Hotkeys shows it too
         return {"ok": True, "message": "", "keys": self.hotkey_texts()}
@@ -185,7 +207,7 @@ class TimingService:
             return self.state()
         total = self.sw_elapsed()
         before = self.laps[-1]["total_ms"] if self.laps else 0
-        self.laps.append({"n": len(self.laps) + 1, "lap_ms": round(total - before), "total_ms": round(total)})
+        self.laps.append({"n": (self.laps[-1]["n"] if self.laps else 0) + 1, "lap_ms": round(total - before), "total_ms": round(total)})
         del self.laps[:-MAX_LAPS]
         self._changed()
         return self.state()
@@ -195,7 +217,7 @@ class TimingService:
             self.sw_banked = self.sw_elapsed()
             self.sw_running = False
         self._save_session()
-        self.sw_banked, self.sw_started, self.sw_entry, self.laps = 0.0, None, None, []
+        self.sw_banked, self.sw_started, self.sw_entry, self.sw_deleted, self.laps = 0.0, None, None, None, []
         self._changed()
         return self.state()
 
@@ -206,10 +228,10 @@ class TimingService:
     def _load_history(self) -> None:
         data = storage.read_json(self.history_path, {})
         sessions = data.get("sessions") if isinstance(data, dict) else None
-        self.history = [s for s in sessions if isinstance(s, dict) and "n" in s][-MAX_HISTORY:] \
+        self.history = [s for s in (_session(x) for x in sessions) if s][-MAX_HISTORY:] \
             if isinstance(sessions, list) else []
-        self.next_entry = max([int(data.get("next", 1)) if isinstance(data, dict) else 1] +
-                              [int(s["n"]) + 1 for s in self.history])
+        self.next_entry = max([_whole(data.get("next"), 1) if isinstance(data, dict) else 1] +
+                              [s["n"] + 1 for s in self.history])
 
     def _write_history(self) -> None:
         try:
@@ -225,11 +247,15 @@ class TimingService:
         total = self.sw_elapsed()
         if total <= 0:
             return
+        if self.sw_deleted is not None:      # you deleted its line: it only comes back if time was added since
+            if total - self.sw_deleted < 1:
+                return
+            self.sw_deleted = None
         if self.sw_entry is None:
             self.sw_entry = self.next_entry
             self.next_entry += 1
         line = {"n": self.sw_entry, "start": round(self.sw_started, 3), "end": round(self.wall(), 3),
-                "ms": round(total), "laps": len(self.laps)}
+                "ms": round(total), "laps": self.lap_count()}
         for i, s in enumerate(self.history):
             if s["n"] == self.sw_entry:
                 self.history[i] = line
@@ -243,13 +269,23 @@ class TimingService:
         return [dict(s, start_text=timefmt.stamp(s["start"]), end_text=timefmt.stamp(s["end"]),
                      duration=timefmt.duration(s["ms"])) for s in reversed(self.history)]
 
+    def lap_count(self) -> int:
+        return self.laps[-1]["n"] if self.laps else 0
+
+    def _forget_session(self) -> None:
+        if self.sw_entry is not None:
+            self.sw_deleted, self.sw_entry = self.sw_elapsed(), None
+
     def history_clear(self) -> dict:
+        self._forget_session()
         self.history = []
         self._write_history()
         self._changed()
         return self.state()
 
     def history_delete(self, n) -> dict:
+        if self.sw_entry == int(n):
+            self._forget_session()
         self.history = [s for s in self.history if s["n"] != int(n)]
         self._write_history()
         self._changed()
@@ -283,6 +319,14 @@ class TimingService:
             self._schedule_end()
         self._changed()
         return self.state()
+
+    def emergency(self) -> str:
+        """Esc: a timer that would start a tool in a moment is paused too. Returns what to tell."""
+        t = self.load()["timer"]
+        if not self.tm_running or t.get("action") not in ("Start", "Start or stop"):
+            return ""
+        self.timer_toggle()
+        return "The timer is paused too (it starts a tool)."
 
     def timer_reset(self) -> dict:
         self._cancel_job()
@@ -396,7 +440,7 @@ class TimingService:
     def state(self) -> dict:
         return {
             "sw": {"ms": round(self.sw_elapsed()), "running": self.sw_running, "status": self.sw_status(),
-                   "laps": self.laps[-100:][::-1], "lap_count": len(self.laps),
+                   "laps": self.laps[-100:][::-1], "lap_count": self.lap_count(),
                    "since": timefmt.stamp(self.sw_started) if self.sw_started else ""},
             "timer": {"left": round(self.tm_remaining()), "total": round(self.tm_total), "running": self.tm_running,
                       "round": self.tm_round},
@@ -484,15 +528,25 @@ class TimingService:
         elif ev.get("ev") == "gone":
             self._changed()
 
-    def hud_flash(self, text: str, ms: int = 3000) -> None:
+    def _hud_ready(self) -> bool:
         from .desktop import Hud
         if self.hud is None or not self.hud.alive:
             self.hud = self.hud or Hud(self._on_hud_event)
             if not self.hud.start():
-                return
+                return False
             self.hud.send({"op": "config", "overlays": [o for o in self.overlays() if o.get("on")],
                            "screen": list(self.ctl.screen)})
-        self.hud.send({"op": "flash", "text": text, "ms": int(ms)})
+        return True
+
+    def hud_flash(self, text: str, ms: int = 3000) -> None:
+        """A big message on the screen for a moment (over games too)."""
+        if self._hud_ready():
+            self.hud.send({"op": "flash", "text": text, "ms": int(ms)})
+
+    def hud_box(self, rect, text: str = "", good: bool = True, ms: int = 2200) -> None:
+        """A frame around a spot of the screen for a moment."""
+        if self._hud_ready():
+            self.hud.send({"op": "box", "rect": [int(v) for v in rect], "text": text, "good": bool(good), "ms": int(ms)})
 
     def push_tools(self) -> None:
         """What the overlays show about the tools (which one runs, its counter)."""

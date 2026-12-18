@@ -89,7 +89,8 @@ class Debugger:
             return []
         for _ in range(5):      # the macro may change the dict while it is read: try again
             try:
-                items = list(rt.vars.items())
+                frame = rt.frame             # inside a function: its own values hide the others
+                items = list((dict(rt.vars, **frame) if frame else rt.vars).items())
                 break
             except RuntimeError:
                 continue

@@ -14,6 +14,8 @@ import threading
 import time
 from contextlib import contextmanager
 
+from .winapi import windll
+
 perf = time.perf_counter
 
 _lock = threading.Lock()
@@ -24,8 +26,7 @@ _winmm = None
 def _lib():
     global _winmm
     if _winmm is None and sys.platform == "win32":
-        import ctypes
-        _winmm = ctypes.windll.winmm
+        _winmm = windll.winmm
     return _winmm
 
 
@@ -118,6 +119,33 @@ def measure(targets_ms=(1, 2, 5, 10), samples: int = 20) -> list:
                 errors.append((perf() - start) * 1000.0 - row["target"])
             row["precise"] = (sum(errors) / len(errors), max(errors))
     return rows
+
+
+class LinkedStop:
+    """A stop flag of its own that is also set when its parent is: one part of a run can be
+    stopped alone, and Esc still stops everything at once."""
+
+    def __init__(self, parent):
+        self._parent, self._own = parent, threading.Event()
+
+    def set(self) -> None:
+        self._own.set()
+
+    def clear(self) -> None:
+        """Lowers its own flag (the parent's stays as it is)."""
+        self._own.clear()
+
+    def is_set(self) -> bool:
+        return self._own.is_set() or self._parent.is_set()
+
+    def wait(self, timeout=None) -> bool:
+        end = None if timeout is None else perf() + timeout
+        while not self.is_set():
+            left = 0.05 if end is None else min(0.05, end - perf())
+            if left <= 0:
+                return False
+            self._parent.wait(left)
+        return True
 
 
 def wait_or_stop(stop_event, seconds: float) -> bool:

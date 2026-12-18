@@ -12,6 +12,7 @@ import os
 import re
 
 from core.validation import parse_number
+from .afk import AfkRun, read_afk, span
 from .controller import ToolController
 
 BUTTONS = {"Left": "left", "Right": "right", "Middle": "middle"}
@@ -28,7 +29,7 @@ MAX_KEYS = 20
 
 # ---------------------------------------------------------------------------- shared readers
 def pick(value, allowed, default):
-    return value if value in allowed else default
+    return value if isinstance(value, str) and value in allowed else default
 
 
 def read_duration(values, name: str, lo: int = 1, hi: int = 86_400_000) -> int:
@@ -95,6 +96,26 @@ class FormTool(ToolController):
     def running_text(self, data: dict, elapsed: float) -> str:
         return "Running"
 
+    # -- the AFK mode (AutoClicker and AutoPress, see webapp/afk.py) --------------------------------
+    def with_afk(self, cfg: dict, run, what):
+        """run(cfg, stop, report), in AFK mode when its card is switched on."""
+        afk = self._afk = cfg.get("afk")
+        if afk is None:
+            return lambda stop, report: run(cfg, stop, report)
+
+        def work(stop, report):
+            with AfkRun(self.ctl, afk, self.tool.name, what, report) as a:
+                return run(dict(cfg, gate=a.gate if afk["window"] else None), stop, a)
+        return work
+
+    def waiting_text(self) -> str:
+        return f'Waiting: "{(self._afk or {}).get("window", "")}" is not in front.'
+
+    def waited_text(self, data: dict) -> str:
+        if data.get("waited", 0) < 1:
+            return ""
+        return f' Waited {span(data["waited"])} for "{(self._afk or {}).get("window", "")}".'
+
 
 # ---------------------------------------------------------------------------- AutoClicker
 class AutoClickerTool(FormTool):
@@ -105,7 +126,7 @@ class AutoClickerTool(FormTool):
                 "hold": "0", "gap": "15", "both": {"together": True, "first": "Left first", "gap": "50"}, "mode": "Toggle", "position": "Current position", "spot": None,
                 "points": [], "offset": "0",
                 "rules": {"mode": "Until stopped", "count": "10", "minutes": "0", "delay": "0"},
-                "burst": {"on": False, "clicks": "10", "pause": "500"}}
+                "burst": {"on": False, "clicks": "10", "pause": "500"}, "afk": {"on": False}}
 
     def read_config(self, d: dict) -> dict:
         position = POSITIONS[pick(d.get("position"), POSITIONS, "Current position")]
@@ -118,7 +139,7 @@ class AutoClickerTool(FormTool):
             "multi_gap_ms": parse_number(d.get("gap", "15"), 0, 5000, "Delay between the clicks", integer=True),
             "position": position,
             "offset_px": parse_number(d.get("offset", "0"), 0, 100, "Random offset", integer=True),
-            "spot": None, "points": [], "burst": None,
+            "spot": None, "points": [], "burst": None, "afk": read_afk(d.get("afk")),
         }
         cfg.update(read_rules(d.get("rules")))
         if cfg["button"] == "both":
@@ -161,11 +182,14 @@ class AutoClickerTool(FormTool):
         from core.engines.clicker import run_clicker
         io = self.ctl.inputs.session()  # this run's own keys and buttons
         self._skips_seen = 0
-        return lambda stop, report: run_clicker(cfg, stop, io, report)
+        return self.with_afk(cfg, lambda c, stop, report: run_clicker(c, stop, io, report),
+                             lambda data: plural(data.get("clicks", 0), "click"))
 
     def running_text(self, data: dict, elapsed: float) -> str:
         n = data.get("clicks", 0)
-        text = rate_text(n, "click", elapsed)
+        if data.get("waiting"):
+            return f"{self.waiting_text()} {plural(n, 'click')} so far"
+        text = rate_text(n, "click", elapsed - data.get("waited", 0))
         skipped = data.get("skipped", 0)
         if skipped > getattr(self, "_skips_seen", 0):   # skipped since the last update
             text = f"Paused: the mouse is over AutoKit. {plural(n, 'click')} so far"
@@ -173,7 +197,10 @@ class AutoClickerTool(FormTool):
         return text
 
     def summary(self, data: dict) -> str:
-        return plural(data.get("clicks", 0), "click") + "."
+        text = plural(data.get("clicks", 0), "click") + "."
+        if data.get("skipped"):
+            text += f" {plural(data['skipped'], 'click')} skipped: the mouse was over AutoKit."
+        return text + self.waited_text(data)
 
 
 # ---------------------------------------------------------------------------- AutoPress
@@ -184,7 +211,7 @@ class AutoPressTool(FormTool):
         return {"keys": [], "together": False, "interval": ["0", "0", "0", "100"], "variation": "0",
                 "type": "Single", "multigap": "15", "mode": "Toggle",
                 "rules": {"mode": "Until stopped", "count": "10", "minutes": "0", "delay": "0"},
-                "burst": {"on": False, "rounds": "10", "pause": "500"}}
+                "burst": {"on": False, "rounds": "10", "pause": "500"}, "afk": {"on": False}}
 
     @staticmethod
     def key_rows(d: dict) -> list:
@@ -217,7 +244,7 @@ class AutoPressTool(FormTool):
                "variation_pct": parse_number(d.get("variation", "0"), 0, 100, "Random variation"),
                "press_type": CLICK_TYPES[pick(d.get("type"), CLICK_TYPES, "Single")],
                "multi_gap_ms": parse_number(d.get("multigap", "15"), 0, 5000, "Delay between the presses", integer=True),
-               "burst": None}
+               "burst": None, "afk": read_afk(d.get("afk"))}
         cfg.update(read_rules(d.get("rules")))
         burst = d.get("burst") if isinstance(d.get("burst"), dict) else {}
         if burst.get("on"):
@@ -228,13 +255,17 @@ class AutoPressTool(FormTool):
     def make_work(self, cfg: dict):
         from core.engines.presser import run_presser
         io = self.ctl.inputs.session()
-        return lambda stop, report: run_presser(cfg, stop, io, report)
+        return self.with_afk(cfg, lambda c, stop, report: run_presser(c, stop, io, report),
+                             lambda data: plural(data.get("presses", 0), "press"))
 
     def running_text(self, data: dict, elapsed: float) -> str:
-        return rate_text(data.get("presses", 0), "press", elapsed)
+        n = data.get("presses", 0)
+        if data.get("waiting"):
+            return f"{self.waiting_text()} {plural(n, 'press')} so far"
+        return rate_text(n, "press", elapsed - data.get("waited", 0))
 
     def summary(self, data: dict) -> str:
-        return plural(data.get("presses", 0), "press") + "."
+        return plural(data.get("presses", 0), "press") + "." + self.waited_text(data)
 
 
 # ---------------------------------------------------------------------------- Screen Finder
@@ -403,7 +434,7 @@ class ScreenFinderTool(FormTool):
         if d.get("area_mode") == "Custom area":
             area = d.get("area") if isinstance(d.get("area"), list) else []
             area = (list(area) + ["0"] * 4)[:4]
-            x1, y1, x2, y2 = (parse_number(v, 0, 20_000, n, True)
+            x1, y1, x2, y2 = (parse_number(v, -20_000, 20_000, n, True)      # (a screen on the left has negative ones)
                               for v, n in zip(area, ("Left", "Top", "Right", "Bottom")))
             if x2 - x1 < 1 or y2 - y1 < 1:
                 raise ValueError("Search area: Right and Bottom must be bigger than Left and Top")
@@ -411,7 +442,9 @@ class ScreenFinderTool(FormTool):
             area_w, area_h = x2 - x1, y2 - y1
         else:
             cfg["box"] = None
-            area_w, area_h = self.ctl.screen
+            from core import display
+            both = display.virtual_screen() if display.WHOLE_SCREEN == "all" else None
+            area_w, area_h = both[2:] if both else self.ctl.screen
         if mode == "image":
             path = d.get("image")
             if not isinstance(path, str) or not path:
@@ -455,8 +488,8 @@ class ScreenFinderTool(FormTool):
                         timeout=num("timeout", 200, 30_000, "Timeout", True) / 1000.0,
                         ref=REFS[pick(d.get("ref"), REFS, "Screen center")])
             if move["ref"] == "custom":
-                move["ref_xy"] = (num("ref_x", 0, 20_000, "Reference X", True),
-                                  num("ref_y", 0, 20_000, "Reference Y", True))
+                move["ref_xy"] = (num("ref_x", -20_000, 20_000, "Reference X", True),
+                                  num("ref_y", -20_000, 20_000, "Reference Y", True))
         cfg["move"] = move
         cfg["minimize"] = bool(d.get("minimize", True))
         return cfg
@@ -498,7 +531,9 @@ class DetectorTool(FormTool):
     def __init__(self, ctl, tool):
         super().__init__(ctl, tool)
         self.env = None          # while it runs: it also gets the app's own events
-        self.last_rules = []     # the rules of the last run (how often each one fired)
+        self.live = None         # ... and the way to change the detectors meanwhile
+        self.last_fired: dict = {}    # how often each detector fired in the last run
+        self._testing = None     # the Test button: the flag that ends the test
 
     def defaults(self) -> dict:
         return {"rules": [], "mode": "Toggle"}
@@ -510,6 +545,41 @@ class DetectorTool(FormTool):
 
     def has_rule(self, name: str) -> bool:
         return any(self._same(r, name) for r in self.load().get("rules") or [])
+
+    def save(self, data: dict) -> None:
+        super().save(data)
+        self._changed()
+
+    def _changed(self) -> None:
+        """While it watches, a change counts at once: the engine takes the new list."""
+        if self.live is not None and self.runner.running:
+            self.live.put(self._rules_on(self.load()))
+
+    @staticmethod
+    def _rules_on(d: dict) -> list:
+        from core.engines.detector import MAX_RULES
+        rules = [r for r in (d.get("rules") or []) if isinstance(r, dict)][:MAX_RULES]
+        return [r for r in rules if r.get("on")]
+
+    def rewrite(self, change, names: dict) -> None:
+        """A picture got a new name or number: the detectors follow, and their macro code.
+        `names`: {old name in small letters: new name}."""
+        import copy
+        data = self.load()
+        new = copy.deepcopy(data)
+        for r in new.get("rules") or []:
+            if not isinstance(r, dict):
+                continue
+            trigger = r.get("trigger")
+            if isinstance(trigger, dict) and trigger.get("type") == "image":
+                trigger["image"] = names.get(str(trigger.get("image") or "").lower(), trigger.get("image"))
+            for a in r.get("actions") or []:
+                if isinstance(a, dict) and a.get("type") == "macro" and isinstance(a.get("code"), str):
+                    a["code"] = change(a["code"])
+        if new != data:
+            self.ctl.settings.set("tools.detector", new)
+            self.ctl.push({"t": "detector_rules", "tool": "detector", "data": new})
+            self._changed()
 
     def switch_rule(self, name: str, on: bool) -> bool:
         """DetectorOn / DetectorOff (the app's thread). While watching, it goes on with the change."""
@@ -523,24 +593,17 @@ class DetectorTool(FormTool):
             r["on"] = bool(on)
         self.ctl.settings.set("tools.detector", data)
         self.ctl.push({"t": "detector_rules", "tool": "detector", "data": data})
-        if self.runner.running:
-            self.stop()
-            result = self.start()
-            if not result.get("ok"):
-                self.ctl.toast(f"Detector: {result.get('message')}", "warn", 5000)
+        self._changed()
         return True
 
     def fired_count(self, name: str = "") -> int:
         """How many times a detector (or all of them: no name) fired since the Detector started."""
-        env = self.env
-        rules = env.all_rules if env is not None else self.last_rules
-        return sum(r.times for r in rules if not name or r.name.strip().lower() == name.strip().lower())
+        fired = self.env.fired if self.env is not None else self.last_fired
+        return sum(n for k, n in list(fired.items()) if not name or k == name.strip().lower())
 
     def read_config(self, d: dict) -> dict:
-        from core.engines.detector import MAX_RULES
-        rules = [r for r in (d.get("rules") or []) if isinstance(r, dict)][:MAX_RULES]
-        on = [r for r in rules if r.get("on")]
-        if not rules:
+        on = self._rules_on(d)
+        if not d.get("rules"):
             raise ValueError("Add a detector first: + Add a detector")
         if not on:
             raise ValueError("Turn on at least one detector (the switch on its line)")
@@ -551,25 +614,77 @@ class DetectorTool(FormTool):
         return {"rules": on}
 
     def make_work(self, cfg: dict):
-        from core.engines.detector import run_detector
+        from core.engines.detector import LiveRules, run_detector
         from .detectorenv import DetectorEnv
         io = self.ctl.inputs.session()
+        live = self.live = LiveRules()
 
         def work(stop, report):
             env = self.env = DetectorEnv(self.ctl, stop)
             try:
-                return run_detector(cfg, stop, io, report, env)
+                return run_detector(dict(cfg, live=live), stop, io, report, env)
             finally:
-                self.last_rules = env.all_rules
+                self.last_fired = env.fired
                 if self.env is env:          # (a restart may already have a new one)
                     self.env = None
         return work
+
+    # -- the Test button --------------------------------------------------------------------------
+    ON_SCREEN = ("image", "pixel", "color", "change")
+
+    def test_rule(self, rule) -> dict:
+        """What does this detector see right now? (Nothing is done.) The answer comes as a
+        "detector_test" message. For the screen ones AutoKit steps aside first."""
+        import threading
+        from core.engines.detector import RuleError, look_once
+        from .detectorenv import DetectorEnv
+        if not isinstance(rule, dict):
+            return {"ok": False, "message": "No detector."}
+        self.stop_test()
+        stop = self._testing = threading.Event()
+        kind = (rule.get("trigger") or {}).get("type")
+        rule_id = rule.get("id")
+        minimized = kind in self.ON_SCREEN and self.ctl.window_minimize()
+        hint = {"key": "Press the key now (6 seconds)...", "sound_match": "Play the sound now (5 seconds)...",
+                "loud": "Listening for 2 seconds...", "mic": "Listening for 2 seconds...",
+                "change": "Looking for 2 seconds..."}.get(kind, "Looking...")
+
+        def work():
+            import time
+            msg = {"t": "detector_test", "tool": self.id, "id": rule_id, "yes": None, "text": "", "box": None}
+            env = DetectorEnv(self.ctl, stop)
+            try:
+                if minimized:
+                    time.sleep(0.4)
+                msg.update(look_once(rule, env))
+            except RuleError as exc:
+                msg.update(yes=False, text=str(exc), error=True)
+            except Exception as exc:
+                msg.update(yes=False, text=f"It could not look: {exc}", error=True)
+            if stop.is_set():
+                msg.update(yes=None, text="", stopped=True)
+            elif msg.get("box"):
+                self.ctl.loop.call(self.ctl.timing.hud_box, msg["box"], msg["text"], bool(msg["yes"]))
+                if minimized:
+                    time.sleep(2.2)          # time to see the frame around it
+            if minimized:
+                self.ctl.loop.call(self.ctl.window_restore)
+            self.ctl.push(msg)
+        threading.Thread(target=work, name="detector-test", daemon=True).start()
+        return {"ok": True, "message": hint}
+
+    def stop_test(self) -> None:
+        if self._testing is not None:
+            self._testing.set()
+            self._testing = None
 
     def running_text(self, data: dict, elapsed: float) -> str:
         n, fired = data.get("watching", 0), data.get("fired", 0)
         text = f"Watching {plural(n, 'detector')}"
         if fired:
             text += f" · fired {plural(fired, 'time')}" + (f" (last: {data['last']})" if data.get("last") else "")
+        if data.get("problem"):
+            text += f" · one is not used yet: {data['problem']}"
         return text
 
     def summary(self, data: dict) -> str:

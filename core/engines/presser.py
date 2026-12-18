@@ -4,7 +4,7 @@ from __future__ import annotations
 import random
 
 from .. import clock
-from .clicker import countdown, vary
+from .clicker import countdown, vary, wait_for_gate
 
 
 def key_steps(cfg: dict) -> list:
@@ -22,6 +22,8 @@ def run_presser(cfg: dict, stop, io, report, rng=None) -> dict:
     repeat (None = until stopped), max_runtime, start_delay."""
     rng = rng or random.Random()
     presses = 0
+    waited = 0.0          # seconds that the window of the AFK mode was not in front
+    gate = cfg.get("gate")
     try:
         if cfg["start_delay"] > 0 and countdown(cfg["start_delay"], stop, report):
             return {"presses": 0, "elapsed": 0.0}
@@ -38,6 +40,10 @@ def run_presser(cfg: dict, stop, io, report, rng=None) -> dict:
             if (deadline and clock.perf() >= deadline) or \
                     (cfg["repeat"] is not None and presses >= cfg["repeat"]):
                 break
+            if gate is not None:
+                waited = wait_for_gate(gate, stop, report, deadline, waited)
+                if stop.is_set() or (deadline and clock.perf() >= deadline):
+                    break
             t0 = clock.perf()
             if cfg["together"]:
                 hold = max(st["hold_ms"] for st in steps) / 1000.0
@@ -68,6 +74,6 @@ def run_presser(cfg: dict, stop, io, report, rng=None) -> dict:
                 t0 = clock.perf()           # the round is over: the interval starts now
             if clock.wait_or_stop(stop, wait - (clock.perf() - t0)):
                 break
-        return {"presses": presses, "elapsed": clock.perf() - started}
+        return {"presses": presses, "waited": waited, "elapsed": clock.perf() - started}
     finally:
         io.release_all()

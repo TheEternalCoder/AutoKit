@@ -2,20 +2,34 @@
 from __future__ import annotations
 
 import re
-import shutil
 from pathlib import Path
 
 from . import paths, storage
 
 _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # characters Windows does not allow in names
-_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
-             *(f"lpt{i}" for i in range(1, 10))}
+_RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in "123456789\u00b9\u00b2\u00b3")}
 
 
 def clean_name(name: str) -> str:
     """A safe file name that keeps any language (Hebrew names used to become empty)."""
-    name = _FORBIDDEN.sub("", str(name)).strip().rstrip(".").strip()[:60]
-    return "" if name.lower() in _RESERVED else name
+    name = str(name).encode("utf-8", "ignore").decode("utf-8")       # (half an emoji is no file name)
+    name = _FORBIDDEN.sub("", name).strip().rstrip(".").strip()[:60].rstrip(". ")
+    return "" if _reserved(name) else name
+
+
+def _reserved(name: str) -> bool:
+    """Names that Windows keeps for itself (also with an ending: con.txt)."""
+    return name.split(".")[0].strip().lower() in _RESERVED
+
+
+def good_name(name) -> str:
+    """clean_name, or a ValueError that says what is wrong with the name."""
+    clean = clean_name(name)
+    if clean:
+        return clean
+    if _reserved(_FORBIDDEN.sub("", str(name)).strip()):
+        raise ValueError(f'Windows does not allow the name "{str(name).strip()}". Choose another name.')
+    raise ValueError("The profile needs a name (letters or numbers).")
 
 
 def _folder(tool_id: str) -> Path:
@@ -27,9 +41,7 @@ def list_profiles(tool_id: str) -> list:
 
 
 def save_profile(tool_id: str, name: str, data: dict) -> str:
-    name = clean_name(name)
-    if not name:
-        raise ValueError("The profile needs a name.")
+    name = good_name(name)
     storage.write_json_atomic(_folder(tool_id) / (name + ".json"), {"name": name, "data": data})
     return name
 
@@ -49,9 +61,7 @@ def delete_profile(tool_id: str, name: str) -> bool:
 
 
 def rename_profile(tool_id: str, old: str, new: str) -> str:
-    new = clean_name(new)
-    if not new:
-        raise ValueError("The profile needs a name.")
+    new = good_name(new)
     src = _folder(tool_id) / (clean_name(old) + ".json")
     dst = _folder(tool_id) / (new + ".json")
     if dst.exists():
@@ -63,16 +73,3 @@ def rename_profile(tool_id: str, old: str, new: str) -> str:
     storage.write_json_atomic(dst, obj)
     src.unlink()
     return new
-
-
-def export_profile(tool_id: str, name: str, dest) -> None:
-    shutil.copyfile(_folder(tool_id) / (clean_name(name) + ".json"), dest)
-
-
-def import_profile(tool_id: str, source, name: str | None = None) -> str:
-    """Copy a profile file in. The UI must warn the user first (Stage 8):
-    profiles from other people can move your mouse and press keys."""
-    obj = storage.read_json(source, None)
-    if not isinstance(obj, dict) or not isinstance(obj.get("data"), dict):
-        raise ValueError("This is not a valid profile file.")
-    return save_profile(tool_id, name or obj.get("name") or Path(source).stem, obj["data"])

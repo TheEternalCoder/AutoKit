@@ -2,6 +2,10 @@
 
 Combos are plain text like "esc", "f6" or "ctrl+shift+f9".
 
+AutoKit's own key presses (from AutoPress, a macro ...) carry a mark (OWN_MARK), so they are
+never taken for yours: a macro that holds Shift does not turn Esc into "shift+esc", a macro
+can press Esc in a game without stopping itself, and AutoPress cannot start a tool by accident.
+
 Callbacks run INSIDE a Windows low-level keyboard hook, on the listener thread. While
 a callback runs, the keyboard of the whole computer waits, and Windows silently removes
 a hook that is too slow. So callbacks must only set a flag or queue an event
@@ -26,13 +30,16 @@ _MOD_KEYS = {
 _ALIASES = {"control": "ctrl", "escape": "esc", "windows": "win", "cmd": "win",
             "return": "enter", "del": "delete", "ins": "insert", "pgup": "page_up",
             "pgdn": "page_down", "spacebar": "space"}
+OWN_MARK = 0x414B4954  # "AKIT": sent along with every key AutoKit presses itself (inputs.key_input)
 _REPEAT_WINDOW = 1.2  # seconds: a repeat of a held key arrives faster than this (non-Windows)
 _MOD_VKS = {"ctrl": (0x11,), "alt": (0x12,), "shift": (0x10,), "win": (0x5B, 0x5C)}
 
 if sys.platform == "win32":
     import ctypes
 
-    _GetAsyncKeyState = ctypes.windll.user32.GetAsyncKeyState
+    from .winapi import windll
+
+    _GetAsyncKeyState = windll.user32.GetAsyncKeyState
     _GetAsyncKeyState.argtypes = [ctypes.c_int]
     _GetAsyncKeyState.restype = ctypes.c_short
 
@@ -101,11 +108,24 @@ def _key_name(key, raw=None):
     return None
 
 
+class _HookKey:
+    """The key of an event, as _key_name wants it (what pynput would make of it)."""
+    __slots__ = ("vk", "char")
+    name = None
+
+    def __init__(self, vk: int, scan: int):
+        text = vk == 0xE7                    # VK_PACKET: text from another program, not a key
+        self.vk = None if text else vk
+        self.char = chr(scan) if text else None
+
+
 class HotkeyManager:
     def __init__(self):
         self._lock = threading.RLock()
-        self._bindings: dict = {}   # name -> (combo, press callback, release callback or None)
-        self._mods: set = set()
+        self._bindings: dict = {}   # name -> (combo, press callback, release callback or None, loose or None)
+        self._mods: set = set()     # Ctrl, Alt, Shift, Win held by YOU
+        self._own_mods: set = set()  # ... and the ones AutoKit itself holds down (a macro's KeyDown)
+        self.last_real = 0.0        # time.monotonic() of your last key press (not AutoKit's)
         self._down: dict = {}       # key name -> time of last press
         self._on_up: dict = {}      # key name -> release callbacks waiting for that key
         self._listener = None
@@ -115,7 +135,6 @@ class HotkeyManager:
         self._release_observer = None  # callback(name) for every key release
         self._recorder = None       # callback(kind, name) for every key down / up (macro recording)
         self._watcher = None        # callback(kind, name) for every key down / up (Configure keys test)
-        self._raw = None            # (vk, scan, extended) of the event being handled (Windows)
         self._cap_mod = None        # capture: a modifier pressed alone so far
         self.last_raw = None        # (vk, scan, extended) of the last captured key
         self.available = True
@@ -139,14 +158,27 @@ class HotkeyManager:
             log.exception("Hotkey listener could not start")
             return False
 
+    @property
+    def listening(self) -> bool:
+        """The hook runs (it can end by itself: an error in the keyboard library)."""
+        listener = self._listener
+        return listener is not None and listener.is_alive()
+
     def _win_filter(self, msg, data):
-        """Runs inside the Windows hook just before on_press / on_release, on the same
-        thread: keep the event's scan code and extended flag for them. Never blocks keys."""
+        """Runs inside the Windows hook, for every key event, and does all of the work there.
+
+        pynput would call on_press / on_release a moment later, from its message loop. When keys
+        came quickly one after another (you press a hotkey while AutoKit types), the data of two
+        events got mixed up: your key counted as one of AutoKit's own, and the next press of that
+        hotkey was lost. Here every event is handled with its own data, and before Windows
+        changes the state of the key (see _os_down). It never blocks a key."""
         try:
-            self._raw = (int(data.vkCode), int(data.scanCode), bool(data.flags & 0x01))
+            vk, scan = int(data.vkCode), int(data.scanCode)
+            handle = self._release if msg in (0x0101, 0x0105) else self._press      # WM_KEYUP, WM_SYSKEYUP
+            handle(_HookKey(vk, scan), (vk, scan, bool(data.flags & 0x01)), (data.dwExtraInfo or 0) == OWN_MARK)
         except Exception:
-            self._raw = None
-        return True
+            log.exception("Error in the keyboard hook")
+        return False                # (nothing is left for pynput to do with it)
 
     def stop(self) -> None:
         listener, self._listener = self._listener, None
@@ -157,11 +189,16 @@ class HotkeyManager:
                 pass
 
     # -- bindings -----------------------------------------------------------
-    def register(self, name: str, combo: str, callback, on_release=None) -> None:
+    def register(self, name: str, combo: str, callback, on_release=None, loose=None) -> None:
         """`callback` runs when the combo is pressed, `on_release` (optional) when its
-        key is let go again (used for hold-to-run)."""
+        key is let go again (used for hold-to-run).
+
+        `loose(extra)` (optional) says if the hotkey also works while OTHER modifiers are
+        held, when nothing else uses that exact combo. `extra` is the set of them, like
+        {"shift"} for Shift+Esc when the hotkey is Esc. In games Shift and Ctrl are often
+        held, and the emergency stop must work then too. It runs inside the hook: be fast."""
         with self._lock:
-            self._bindings[name] = (normalize_combo(combo), callback, on_release)
+            self._bindings[name] = (normalize_combo(combo), callback, on_release, loose)
 
     def unregister(self, name: str) -> None:
         with self._lock:
@@ -241,13 +278,42 @@ class HotkeyManager:
         Without this, a stuck "win" would turn F6 into "win+f6" forever."""
         if _os_down is None:
             return
-        for mod in list(self._mods):
-            if not any(_os_down(vk) for vk in _MOD_VKS[mod]):
-                self._mods.discard(mod)
+        for held in (self._mods, self._own_mods):
+            for mod in list(held):
+                if not any(_os_down(vk) for vk in _MOD_VKS[mod]):
+                    held.discard(mod)
+
+    def _loose_matches(self, name: str, held: set) -> list:
+        """No hotkey uses this exact combo: the ones with the same key and fewer modifiers
+        that allow it (see `register`). The closest ones win. (Called with the lock held.)"""
+        best, most = [], -1
+        for b in self._bindings.values():
+            parts = b[0].split("+")
+            if b[3] is None or parts[-1] != name:
+                continue
+            mods = set(parts[:-1])
+            if not mods < held:
+                continue
+            try:
+                if not b[3](held - mods):
+                    continue
+            except Exception:
+                continue
+            if len(mods) > most:
+                best, most = [b], len(mods)
+            elif len(mods) == most:
+                best.append(b)
+        return best
 
     def _on_press(self, key) -> None:
+        self._press(key)            # (only where there is no Windows hook)
+
+    def _on_release(self, key) -> None:
+        self._release(key)
+
+    def _press(self, key, raw=None, own: bool = False) -> None:
+        """raw: (vk, scan code, extended) from the Windows hook. own: AutoKit pressed it itself."""
         try:
-            raw, self._raw = self._raw, None
             name = _key_name(key, raw)
             if name is None:
                 return
@@ -257,6 +323,11 @@ class HotkeyManager:
             watcher = self._watcher
             if watcher is not None:
                 self._call(watcher, "kdown", name)
+            if own:                              # AutoKit pressed it: never a hotkey of yours
+                if name in _MOD_KEYS:
+                    self._own_mods.add(_MOD_KEYS[name])
+                return
+            self.last_real = time.monotonic()
             if name in _MOD_KEYS:
                 self._mods.add(_MOD_KEYS[name])
                 if self._capture is not None and self._cap_mod is None:
@@ -280,6 +351,8 @@ class HotkeyManager:
                 return
             with self._lock:
                 matches = [b for b in self._bindings.values() if b[0] == combo]
+                if not matches and self._mods:
+                    matches = self._loose_matches(name, set(self._mods))
             releases = [b[2] for b in matches if b[2] is not None]
             if releases:
                 self._on_up[name] = releases
@@ -288,9 +361,8 @@ class HotkeyManager:
         except Exception:
             log.exception("Error while handling a key press")
 
-    def _on_release(self, key) -> None:
+    def _release(self, key, raw=None, own: bool = False) -> None:
         try:
-            raw, self._raw = self._raw, None
             name = _key_name(key, raw)
             if name is None:
                 return
@@ -300,6 +372,9 @@ class HotkeyManager:
             watcher = self._watcher
             if watcher is not None:
                 self._call(watcher, "kup", name)
+            if own:
+                self._own_mods.discard(_MOD_KEYS.get(name))
+                return
             pending = self._cap_mod
             if pending is not None and pending[0] == name and self._capture is not None:
                 capture, self._capture, self._cap_mod = self._capture, None, None

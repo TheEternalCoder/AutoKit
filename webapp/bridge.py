@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 
@@ -27,6 +28,7 @@ class Pusher:
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._last = 0.0
+        self.count = 0             # how many messages so far; each one carries its number ("_n")
         self._alive = True
         self._thread = threading.Thread(target=self._run, name="page-pusher", daemon=True)
         self._thread.start()
@@ -43,7 +45,8 @@ class Pusher:
 
     def push(self, message: dict) -> None:
         with self._lock:
-            self._queue.append(message)
+            self.count += 1
+            self._queue.append(dict(message, _n=self.count))
         self._wake.set()
 
     def close(self) -> None:
@@ -139,6 +142,15 @@ class Api:
     def profile_delete(self, tool_id, name):
         return self._call(self._ctl.profile_delete, tool_id, name)
 
+    def profile_share(self, tool_id, name, data):
+        return self._call(self._ctl.profile_share, tool_id, name, data)
+
+    def share_look(self, text):
+        return self._ctl.share_look(text)              # (only reads the text it gets)
+
+    def share_add(self, text):
+        return self._call(self._ctl.share_add, text)
+
     # -- recording and the command list ------------------------------------------------------------
     # -- the Detector
     def detector_sounds(self):
@@ -148,6 +160,18 @@ class Api:
     def detector_record(self, name="", seconds=3):
         from .tools import record_sound
         return self._call(record_sound, self._ctl, str(name), float(seconds or 3))
+
+    def detector_test(self, rule=None):
+        return self._call(self._ctl.tools["detector"].test_rule, rule)
+
+    def discord_set(self, link=""):
+        return self._call(self._ctl.discord_set, str(link or ""))
+
+    def discord_test(self):
+        return self._call(self._ctl.discord_test)
+
+    def windows_list(self):
+        return self._ctl.windows_list()          # (asks Windows only: not on the app thread)
 
     # -- the Timing page
     def timing_state(self):
@@ -213,6 +237,51 @@ class Api:
     def macro_watch(self, on=True):
         return self._call(self._ctl.tools["macro"].watch, bool(on))
 
+    # several macros (the tabs), and the last versions of their code
+    def macro_open(self, macro_id):
+        return self._call(self._ctl.shelf.open, macro_id)
+
+    def macro_new(self, name="", code=""):
+        return self._call(self._ctl.shelf.new, name, code)
+
+    def macro_duplicate(self, macro_id):
+        return self._call(self._ctl.shelf.duplicate, macro_id)
+
+    def macro_rename(self, macro_id, name):
+        return self._call(self._ctl.shelf.rename, macro_id, name)
+
+    def macro_delete(self, macro_id):
+        return self._call(self._ctl.shelf.delete, macro_id)
+
+    def macro_run(self, macro_id):
+        return self._call(self._ctl.macro_run, str(macro_id))
+
+    def macro_keep(self, macro_id, why="", code=None):
+        return self._call(self._ctl.shelf.keep, macro_id, str(why or "Kept"), code)
+
+    def macro_versions(self, macro_id):
+        return self._call(self._ctl.shelf.version_list, macro_id)
+
+    def macro_version(self, macro_id, n):
+        return self._call(self._ctl.shelf.version_code, macro_id, int(n))
+
+    def macro_for_ai(self, code=""):
+        return self._call(self._ctl.macro_for_ai, code)
+
+    # is there a newer AutoKit?
+    def update_set(self, on=True):
+        return self._call(self._ctl.updates.set_on, bool(on))
+
+    def update_hide(self):
+        return self._call(self._ctl.updates.hide)
+
+    def update_ask(self):
+        return self._call(self._ctl.updates.ask, True)
+
+    # the games where AutoKit stays off
+    def games_set(self, names):
+        return self._call(self._ctl.guard.set_games, names)
+
     def record_start(self, data=None):
         return self._call(self._ctl.record_start, data)
 
@@ -266,8 +335,22 @@ class Api:
     def key_labels(self, combos):
         return self._call(self._ctl.key_labels, combos)
 
-    def copy_text(self, text):
-        return self._call(self._ctl.copy_text, text)
+    def copy_text(self, text, quiet=False):
+        return self._call(self._ctl.copy_text, text, bool(quiet))
+
+    def save_file(self, name, text, about="Text file", ext=".txt"):
+        """Saves a text where you choose. (Only the window of pywebview uses it: its browser part
+        cannot save files itself.) It waits for you, so it never runs on the app thread."""
+        from .desktop import ask_where_to_save
+        try:
+            path = ask_where_to_save(self._ctl.window_hwnd, name, str(about), str(ext))
+            if path is None:
+                return {"ok": False, "cancelled": True, "message": ""}
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(str(text))
+            return {"ok": True, "name": os.path.basename(path)}
+        except OSError as exc:
+            return {"ok": False, "message": f"It could not be saved: {exc}"}
 
     def open_place(self, which):
         return self._call(self._ctl.open_place, which)

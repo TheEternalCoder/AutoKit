@@ -8,6 +8,7 @@ import sys
 import threading
 
 from core import tools
+from core.winapi import windll
 
 log = logging.getLogger(__name__)
 AVAILABLE = sys.platform == "win32"
@@ -103,7 +104,7 @@ class Tray:
         import ctypes
         from ctypes import wintypes as wt
         self._ct, self._wt, self._byref = ctypes, wt, ctypes.byref
-        u, k, s = ctypes.windll.user32, ctypes.windll.kernel32, ctypes.windll.shell32
+        u, k, s = windll.user32, windll.kernel32, windll.shell32
         self._u, self._s = u, s
         LRESULT = ctypes.c_ssize_t
         WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)

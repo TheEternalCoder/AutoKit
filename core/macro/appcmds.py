@@ -8,7 +8,7 @@ written in the Log (TestApp); questions ("how loud is it now?") are answered for
 """
 from __future__ import annotations
 
-from .values import MacroError, Position
+from .values import MacroError
 
 CHECK_MS = {"timer": 20, "sound": 30, "match": 100, "change": 100, "file": 500, "key": 10}
 
@@ -32,6 +32,15 @@ def _wait_for(rt, timeout_ms, every_ms, test):
             return False
         left = every_ms if deadline is None else min(every_ms, max(1.0, (deadline - rt.now()) * 1000))
         rt.wait(left)
+
+
+def _online(rt, a) -> bool:
+    app = _app(rt, "Online")
+    while True:                    # the first answer takes a moment (without internet a few seconds)
+        online = app.online()
+        if online is not None:
+            return bool(online)
+        rt.wait(20)
 
 
 def _name(rt, text, cmd: str, what: str) -> str:
@@ -144,8 +153,14 @@ def _wait_for_recorded(rt, a):
         listener = app.sound_listener(name)
     except Exception as exc:          # not recorded yet, no "soundcard" library ...
         raise MacroError(rt.line, f"WaitForRecordedSound: {exc}") from None
-    listener.best_since_last()        # only what plays from now on counts
-    return bool(_wait_for(rt, a["timeout"], CHECK_MS["match"], lambda: listener.best_since_last() >= similar))
+
+    def heard():
+        try:
+            return listener.best_since_last()
+        except Exception as exc:      # the headphones were unplugged ...
+            raise MacroError(rt.line, f"WaitForRecordedSound: {exc}") from None
+    heard()                           # only what plays from now on counts
+    return bool(_wait_for(rt, a["timeout"], CHECK_MS["match"], lambda: heard() >= similar))
 
 
 def _wait_for_change(rt, a):
@@ -230,7 +245,7 @@ def _battery(rt, a):
     return -1 if not info else info[0]
 
 
-def commands(Command, P, SCREEN_END):
+def commands(Command, P, SCREEN_END, SCREEN_START):
     """The Stage 11 commands, in the same table as all the others (commands.py)."""
     t = "Timing"
     d = "Detector"
@@ -293,7 +308,7 @@ def commands(Command, P, SCREEN_END):
         Command("IdleTime", [], "Gives back how long you have not moved the mouse or pressed a key, in ms.",
                 "Away = IdleTime() > 5m", lambda rt, a: round(_app(rt, "IdleTime").idle_seconds() * 1000), d,
                 returns="number"),
-        Command("WaitForChange", [P("from", "position", Position(0, 0)), P("to", "position", SCREEN_END),
+        Command("WaitForChange", [P("from", "position", SCREEN_START), P("to", "position", SCREEN_END),
                                   P("percent", "number", 5), P("timeout", "time", 0)],
                 "Wait until something changes on the screen (or between from and to): at least percent (%) of "
                 "it. Gives back true, or false if the timeout passed. Timeout 0 = no limit.",
@@ -318,7 +333,7 @@ def commands(Command, P, SCREEN_END):
         Command("Battery", [], "Gives back the battery's charge in %, or -1 on a computer without a battery.",
                 "Low = Battery() < 20", _battery, d, returns="number"),
         Command("Online", [], "Is the computer connected to the internet? (checked every few seconds)",
-                "Connected = Online()", lambda rt, a: bool(_app(rt, "Online").online()), d, returns="bool"),
+                "Connected = Online()", _online, d, returns="bool"),
     ]
 
 

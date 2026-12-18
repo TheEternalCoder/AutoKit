@@ -20,8 +20,9 @@ def real_cursor(event):
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
+        from core.winapi import windll
         pt = wintypes.POINT()
-        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        if windll.user32.GetCursorPos(ctypes.byref(pt)):
             return pt.x, pt.y
     return event.x_root, event.y_root
 

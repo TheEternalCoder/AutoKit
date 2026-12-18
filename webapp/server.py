@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import mimetypes
 import os
 import queue
 import secrets
@@ -53,7 +52,7 @@ class LocalServer:
     def __init__(self, api, pusher, on_gone=None):
         self.api, self.pusher, self.on_gone = api, pusher, on_gone
         self.key = secrets.token_urlsafe(18)
-        self._events: queue.Queue = queue.Queue()
+        self._events: queue.Queue = queue.Queue()     # of the page that is connected now
         self._clients = 0
         self._ever = False
         self._lock = threading.Lock()
@@ -76,7 +75,20 @@ class LocalServer:
 
     # -- the event stream -------------------------------------------------------------------
     def _send(self, data: str) -> None:
-        self._events.put(data)
+        with self._lock:
+            self._events.put(data)
+
+    def _new_page(self) -> queue.Queue:
+        """A page connected (the first one, or after a reload): it gets its own queue with
+        everything that is still waiting. The old connection may take a second to notice
+        that its page is gone; it must not swallow the messages meanwhile."""
+        with self._lock:
+            old, self._events = self._events, queue.Queue()
+            while True:
+                try:
+                    self._events.put(old.get_nowait())
+                except queue.Empty:
+                    return self._events
 
     def _client(self, delta: int) -> None:
         with self._lock:
@@ -141,10 +153,12 @@ def _handler(server: LocalServer):
             url = urlparse(self.path)
             query = parse_qs(url.query)
             if not self._ok_key(query):
+                self.close_connection = True
                 return self._reply(403, b'{"ok": false, "error": "no key"}')
             name = url.path.rsplit("/", 1)[-1]
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_BODY:
+                self.close_connection = True         # (the rest of it is not read)
                 return self._reply(413, b'{"ok": false, "error": "too big"}')
             try:
                 args = json.loads(self.rfile.read(length) or b"[]")
@@ -167,13 +181,14 @@ def _handler(server: LocalServer):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
+            mine = server._new_page()
             server._client(+1)
             try:
                 self.wfile.write(b": hello\n\n")
                 self.wfile.flush()
-                while True:
+                while mine is server._events:            # (a newer page took over: this one ends)
                     try:
-                        data = server._events.get(timeout=1)
+                        data = mine.get(timeout=1)
                         self.wfile.write(b"data: " + data.encode() + b"\n\n")
                     except queue.Empty:
                         self.wfile.write(b": still here\n\n")  # once a second: notices a closed window
@@ -202,14 +217,14 @@ def find_browser():
     return next((str(p) for p in candidates if p.is_file()), None)
 
 
-def open_app_window(url: str, profile_dir: Path, size=(1180, 780)):
+def open_app_window(url: str, profile_dir: Path, place=("--window-size=1180,780",)):
     """Start Edge in app mode with its own profile folder (so it is a separate window
     that closes on its own, and never mixes with your normal browser)."""
     exe = find_browser()
     if not exe:
         raise RuntimeError("Microsoft Edge was not found.")
     profile_dir.mkdir(parents=True, exist_ok=True)
-    args = [exe, f"--app={url}", f"--user-data-dir={profile_dir}", f"--window-size={size[0]},{size[1]}",
+    args = [exe, f"--app={url}", f"--user-data-dir={profile_dir}", *place,
             "--no-first-run", "--no-default-browser-check", "--disable-sync",
             "--disable-features=Translate,msEdgeSidebarV2,msHubApps"]
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0

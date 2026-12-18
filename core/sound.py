@@ -122,26 +122,108 @@ def _com_init() -> None:
             pass                               # already set up (in another mode): fine
 
 
+_loading = threading.Lock()
+
+
 def _soundcard():
+    """The "soundcard" library, ready for this thread. Raises SoundError."""
+    sc = sys.modules.get("soundcard")
+    if sc is None or not hasattr(sc, "default_speaker"):
+        sc = _load_soundcard()
     _com_init()
-    try:
-        import warnings
-        import soundcard
-        warnings.filterwarnings("ignore", category=getattr(soundcard, "SoundcardRuntimeWarning", RuntimeWarning))
-        return soundcard
-    except Exception:
+    return sc
+
+
+def _load_soundcard():
+    """Loads the library, on a thread of its own: while it loads, it sets up Windows' sound system
+    itself, and when that was done already on its thread it stops with an error. (AutoKit sets it
+    up on every thread that hears something, so it said that the library is missing.)"""
+    got = {}
+
+    def load():
+        try:
+            import warnings
+            import soundcard
+            warnings.filterwarnings("ignore", category=getattr(soundcard, "SoundcardRuntimeWarning", RuntimeWarning))
+            com = getattr(sys.modules.get("soundcard.mediafoundation"), "_com", None)
+            if com is not None:
+                com.com_loaded = False         # (it must not switch the sound system off on another thread at the end)
+            got["library"] = soundcard
+        except ImportError as exc:
+            got["missing"] = exc
+        except Exception as exc:
+            got["problem"] = exc
+
+    with _loading:
+        thread = threading.Thread(target=load, name="load-soundcard", daemon=True)
+        thread.start()
+        thread.join()
+    if "library" in got:
+        return got["library"]
+    if "missing" in got:
         raise SoundError(NEEDS_SOUNDCARD) from None
+    problem = got.get("problem")
+    raise SoundError(f"The sound library could not start: {str(problem) or type(problem).__name__}") from None
+
+
+def _why(what: str, exc) -> str:
+    """Windows' error code in words."""
+    if isinstance(exc, SoundError):
+        return str(exc)
+    text = str(exc)
+    if "80070490" in text:                     # "element not found"
+        return f"Windows has no {what} right now."
+    if "80070005" in text and what == "microphone":
+        return "Windows does not let this app use the microphone. Allow it in Windows Settings > Privacy & security > Microphone."
+    if "88890004" in text:
+        return f"The {what} was unplugged or changed."
+    return f"The {what} cannot be used: {text or type(exc).__name__}"
+
+
+def _device(what: str, get):
+    try:
+        return get()
+    except Exception as exc:
+        raise SoundError(_why(what, exc)) from None
 
 
 def _loopback(sc):
-    spk = sc.default_speaker()
-    return sc.get_microphone(id=str(spk.name), include_loopback=True)
+    """What the speakers play, as something to record from."""
+    speaker = _device("speaker", sc.default_speaker)
+    # (by its id: the microphone of a headset can have the same name)
+    return _device("speaker", lambda: sc.get_microphone(id=str(speaker.id), include_loopback=True))
+
+
+def _open(device):
+    """Starts to record from a device: one channel, RATE numbers a second, 32-bit floats (Windows
+    converts). The library writes that into the format that the device itself names, and it gives
+    up when a microphone names another one than it knows: then the format is written here."""
+    try:
+        return device.recorder(samplerate=RATE, channels=1, blocksize=FRAME)
+    except AssertionError:
+        import struct
+        mf = sys.modules["soundcard.mediafoundation"]
+
+        class Recorder(mf._Recorder):
+            def __init__(self, client, loopback):
+                self._ptr, self.channelmap, self.samplerate, self._idle_start_time = client, [0], RATE, None
+                floats = bytes.fromhex("0300000000001000800000aa00389b71")          # KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+                fmt = mf._ffi.new("BYTE[]", struct.pack("<HHIIHHHHI", 0xFFFE, 1, RATE, RATE * 4, 4, 32, 22, 32, 4) + floats)
+                flags = 0x00100000 | 0x80000000 | 0x08000000 | 0x00080000 | (0x00020000 if loopback else 0)   # (like the library)
+                mf._com.check_error(client[0][0].lpVtbl.Initialize(
+                    client[0], mf._ole32.AUDCLNT_SHAREMODE_SHARED, flags, int(FRAME / RATE * 10_000_000), 0,
+                    mf._ffi.cast("WAVEFORMATEXTENSIBLE*", fmt), mf._ffi.NULL))
+        return Recorder(device._audio_client(), device.isloopback)
 
 
 class _Stream:
-    """Reads a sound device on its own thread into a short ring of samples."""
+    """Reads a sound device on its own thread into a short ring of samples. find() gives the
+    device that Windows uses right now: when you unplug the headphones, or change to other
+    speakers, it goes on with the new one."""
+    RETRY_S = 2.0              # after a problem
+    LOOK_S = 5.0               # is it still the device that Windows uses?
 
-    def __init__(self, device, seconds: float, on_block=None):
+    def __init__(self, find, seconds: float, on_block=None):
         import numpy as np
         self.np = np
         self.size = int(RATE * seconds)
@@ -150,33 +232,46 @@ class _Stream:
         self.total = 0
         self.lock = threading.Lock()
         self.on_block = on_block
-        self.error = None
+        self.error = None          # why nothing comes right now
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(device,), name="sound", daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(find, find()), name="sound", daemon=True)
         self._thread.start()
 
-    def _run(self, device) -> None:
-        np = self.np
+    def _run(self, find, device) -> None:
         _com_init()
-        try:
-            with device.recorder(samplerate=RATE, channels=1, blocksize=FRAME) as rec:
-                while not self._stop.is_set():
-                    block = np.asarray(rec.record(numframes=FRAME), np.float32).reshape(-1)
-                    with self.lock:
-                        n = len(block)
-                        end = self.pos + n
-                        if end <= self.size:
-                            self.ring[self.pos:end] = block
-                        else:
-                            k = self.size - self.pos
-                            self.ring[self.pos:] = block[:k]
-                            self.ring[:n - k] = block[k:]
-                        self.pos = end % self.size
-                        self.total += n
-                    if self.on_block is not None:
-                        self.on_block(block)
-        except Exception as exc:          # the device went away ...
-            self.error = exc
+        while not self._stop.is_set():
+            try:
+                self._read(find, device or find())
+            except Exception as exc:          # the device went away ...
+                self.error = exc
+                self._stop.wait(self.RETRY_S)
+            device = None
+
+    def _read(self, find, device) -> None:
+        """Until the end, or until Windows uses another device."""
+        np = self.np
+        with _open(device) as rec:
+            look = time.monotonic() + self.LOOK_S
+            while not self._stop.is_set():
+                block = np.asarray(rec.record(numframes=FRAME), np.float32).reshape(-1)
+                with self.lock:
+                    n = len(block)
+                    end = self.pos + n
+                    if end <= self.size:
+                        self.ring[self.pos:end] = block
+                    else:
+                        k = self.size - self.pos
+                        self.ring[self.pos:] = block[:k]
+                        self.ring[:n - k] = block[k:]
+                    self.pos = end % self.size
+                    self.total += n
+                self.error = None
+                if self.on_block is not None:
+                    self.on_block(block)
+                if time.monotonic() >= look:
+                    look = time.monotonic() + self.LOOK_S
+                    if find().id != device.id:
+                        return
 
     def last(self, n: int):
         with self.lock:
@@ -196,12 +291,14 @@ class MicMeter:
     def __init__(self):
         sc = _soundcard()
         self._peak = 0.0
-        self._stream = _Stream(sc.default_microphone(), 0.5, self._block)
+        self._stream = _Stream(lambda: _device("microphone", sc.default_microphone), 0.5, self._block)
 
     def _block(self, block) -> None:
         self._peak = max(self._peak, float(abs(block).max()) if len(block) else 0.0)
 
     def peak(self) -> float:
+        if self._stream.error is not None:
+            raise SoundError(_why("microphone", self._stream.error))
         p, self._peak = self._peak, 0.0
         return min(1.0, p)
 
@@ -214,14 +311,11 @@ def record_clip(seconds: float):
     end cut off. Raises SoundError. (Windows sends nothing while it is silent, so this reads
     for `seconds` of clock time instead of waiting for a number of samples.)"""
     sc = _soundcard()
-    try:
-        stream = _Stream(_loopback(sc), seconds + 0.5)
-    except Exception as exc:
-        raise SoundError(f"Could not record the sound: {exc}") from None
+    stream = _Stream(lambda: _loopback(sc), seconds + 0.5)
     time.sleep(seconds)
     stream.close()
     if stream.error is not None and stream.total == 0:
-        raise SoundError(f"Could not record the sound: {stream.error}")
+        raise SoundError(_why("speaker", stream.error))
     return trim(stream.last(int(RATE * seconds)))
 
 
@@ -321,12 +415,12 @@ class Listener:
         if len(self.clip_f) < 2:
             raise SoundError("The recorded sound is too short.")
         self.window = len(clip) + RATE // 2
-        self._stream = _Stream(_loopback(sc), max(1.0, self.window / RATE + 0.5))
+        self._stream = _Stream(lambda: _loopback(sc), max(1.0, self.window / RATE + 0.5))
         self._seen = 0
 
     def best_since_last(self) -> float:
         if self._stream.error is not None:
-            raise SoundError(f"The sound stopped: {self._stream.error}")
+            raise SoundError(_why("speaker", self._stream.error))
         total = self._stream.total
         if total - self._seen < FRAME:
             return 0.0

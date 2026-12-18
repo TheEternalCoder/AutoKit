@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import sys
+import time
+
+from .winapi import windll
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -14,14 +17,13 @@ def enable_dpi_awareness() -> bool:
     """
     if not IS_WINDOWS:
         return False
-    import ctypes
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
+        windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
         return True
     except Exception:
         pass
     try:
-        return bool(ctypes.windll.user32.SetProcessDPIAware())
+        return bool(windll.user32.SetProcessDPIAware())
     except Exception:
         return False
 
@@ -41,7 +43,7 @@ def monitors() -> list:
     def scale_of(hmon) -> float:
         try:
             factor = ctypes.c_int(100)
-            ctypes.windll.shcore.GetScaleFactorForMonitor(hmon, ctypes.byref(factor))
+            windll.shcore.GetScaleFactorForMonitor(hmon, ctypes.byref(factor))
             return factor.value / 100.0 if factor.value > 0 else 1.0
         except Exception:
             return 1.0
@@ -54,7 +56,7 @@ def monitors() -> list:
         return 1
 
     try:
-        ctypes.windll.user32.EnumDisplayMonitors(None, None, proc_type(callback), 0)
+        windll.user32.EnumDisplayMonitors(None, None, proc_type(callback), 0)
     except Exception:
         return []
     return found
@@ -67,9 +69,8 @@ def virtual_screen():
     """(left, top, width, height) of all monitors together, or None."""
     if not IS_WINDOWS:
         return None
-    import ctypes
     try:
-        get = ctypes.windll.user32.GetSystemMetrics
+        get = windll.user32.GetSystemMetrics
         return get(76), get(77), get(78), get(79)
     except Exception:
         return None
@@ -80,9 +81,8 @@ def window_scale(widget) -> float:
     scale = 1.0
     try:
         if IS_WINDOWS:
-            import ctypes
-            hwnd = ctypes.windll.user32.GetParent(widget.winfo_id()) or widget.winfo_id()
-            dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+            hwnd = windll.user32.GetParent(widget.winfo_id()) or widget.winfo_id()
+            dpi = windll.user32.GetDpiForWindow(hwnd)
             if dpi:
                 scale = dpi / 96.0
         else:
@@ -96,13 +96,22 @@ def get_pixel(x: int, y: int) -> tuple:
     """(r, g, b) of one pixel on the screen (Windows). Raises OSError if it cannot be read."""
     if not IS_WINDOWS:
         raise OSError("Reading a screen pixel is only supported on Windows")
-    import ctypes
-    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
-    hdc = user32.GetDC(0)
-    try:
-        color = gdi32.GetPixel(hdc, int(x), int(y)) & 0xFFFFFFFF
-    finally:
-        user32.ReleaseDC(0, hdc)
-    if color == 0xFFFFFFFF:
-        raise OSError("That position is outside the screen")
-    return color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF
+    user32, gdi32 = windll.user32, windll.gdi32
+    x, y = int(x), int(y)
+    for wait in (0.002, 0.005, 0.015, 0):
+        hdc = user32.GetDC(None)
+        if hdc:
+            try:
+                color = gdi32.GetPixel(hdc, x, y)
+            finally:
+                user32.ReleaseDC(None, hdc)
+            if color != 0xFFFFFFFF:          # CLR_INVALID
+                return color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF
+        if not _on_a_screen(x, y):
+            raise OSError("That position is outside the screen")
+        time.sleep(wait)                     # Windows says no for a moment now and then: ask again
+    raise OSError("Windows did not let AutoKit read the screen")
+
+
+def _on_a_screen(x: int, y: int) -> bool:
+    return any(m["left"] <= x < m["right"] and m["top"] <= y < m["bottom"] for m in monitors())

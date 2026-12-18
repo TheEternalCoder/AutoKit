@@ -10,6 +10,8 @@ from __future__ import annotations
 import sys
 import threading
 
+from core.winapi import windll
+
 IS_WINDOWS = sys.platform == "win32"
 
 
@@ -21,6 +23,7 @@ class MacroLink:
         self._listeners: dict = {}    # recorded sound name -> Listener
         self._lock = threading.Lock()
         self._presses: list = []      # key combos pressed since WaitForKey first listened
+        self._forgotten = 0           # ... and how many old ones were dropped from the list
         self._listening = False
 
     def _call(self, fn, *args):
@@ -147,16 +150,16 @@ class MacroLink:
     def battery(self):
         return self._computer().battery()
 
-    def online(self) -> bool:
-        return self._computer().online()
+    def online(self):
+        """True / False, or None while it is being checked."""
+        return self._computer().online_known()
 
     def key_down(self, combo: str) -> bool:
         """Every key of the combo is held down right now (any window, games too)."""
         if not IS_WINDOWS:
             return False
-        import ctypes
         from core.keys import keys_from_combo
-        user32 = ctypes.windll.user32
+        user32 = windll.user32
         for info in keys_from_combo(combo):
             vk = info.vk
             if not vk and info.scan:
@@ -174,20 +177,21 @@ class MacroLink:
                 if hasattr(hk, "add_observer"):
                     hk.add_observer(self._on_press)
                     self._listening = True
-            return len(self._presses)
+            return self._forgotten + len(self._presses)
 
     def _on_press(self, combo: str) -> None:        # the keyboard hook's thread: be quick
         with self._lock:
             self._presses.append(combo)
             if len(self._presses) > 500:
                 del self._presses[:250]
+                self._forgotten += 250
 
     def key_pressed_since(self, mark: int, combo: str) -> bool:
         """A press of this combo since `mark` (other keys held with it, like Shift, do not matter)."""
         from core.keys import canonical
         want = canonical(combo).split("+")
         with self._lock:
-            seen = self._presses[mark:] if mark <= len(self._presses) else self._presses[-50:]
+            seen = self._presses[max(0, mark - self._forgotten):]
         for c in seen:
             parts = c.split("+")
             if parts[-1] == want[-1] and set(want) <= set(parts):

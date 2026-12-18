@@ -19,6 +19,7 @@ class Token:
     value: object  # number, text, Position, Color, lower-case name, operator
     col: int       # 1-based column, for messages
     text: str = ""  # the original spelling (names keep their case for messages)
+    note: int = -1  # only the END token: where the line's note starts (or the length of the line)
 
 
 def _is_value_end(tok) -> bool:
@@ -32,15 +33,21 @@ def _is_value_end(tok) -> bool:
     return tok.kind == "OP" and tok.value == ")"
 
 
+def _ends_here(tok) -> bool:
+    """No value can follow this token, so a "#" after it starts a note."""
+    return _is_value_end(tok) or (tok.kind == "OP" and tok.value == ":") or (
+        tok.kind == "KW" and tok.value in ("end", "stop", "break", "continue", "else", "loop", "lock", "together"))
+
+
 def _read_number(text: str, i: int):
     """Digits with an optional decimal part. Returns (number text, next index)."""
     j = i
     n = len(text)
-    while j < n and text[j].isdigit():
+    while j < n and text[j].isdecimal():
         j += 1
-    if j < n - 1 and text[j] == "." and text[j + 1].isdigit():
+    if j < n - 1 and text[j] == "." and text[j + 1].isdecimal():
         j += 1
-        while j < n and text[j].isdigit():
+        while j < n and text[j].isdecimal():
             j += 1
     return text[i:j], j
 
@@ -59,10 +66,11 @@ def tokenize_line(text: str, line: int) -> list:
             continue
         col = i + 1
         if ch == "#":
-            # #FF8800 is a color, unless it starts the line (then it is a comment)
+            # #FF8800 is a color where a value can stand: after "(", ",", "=", "if" ... Anywhere
+            # else it starts a note, even when it looks like a color: X = 5  #decade
             hexpart = text[i + 1:i + 7]
             after = text[i + 7:i + 8]
-            if tokens and len(hexpart) == 6 and all(c in "0123456789abcdefABCDEF" for c in hexpart) \
+            if tokens and not _ends_here(tokens[-1]) and len(hexpart) == 6 and all(c in "0123456789abcdefABCDEF" for c in hexpart) \
                     and not (after.isalnum() or after == "_"):
                 tokens.append(Token("COLOR", Color(int(hexpart[0:2], 16), int(hexpart[2:4], 16),
                                                    int(hexpart[4:6], 16)), col, text[i:i + 7]))
@@ -85,9 +93,9 @@ def tokenize_line(text: str, line: int) -> list:
             i = j + 1
             continue
         # a number, maybe a position (750x550, 50x-20) or a time (2s, 1.5m, 300ms)
-        sign_start = ch == "-" and i + 1 < n and text[i + 1].isdigit() and not _is_value_end(
+        sign_start = ch == "-" and i + 1 < n and text[i + 1].isdecimal() and not _is_value_end(
             tokens[-1] if tokens else None)
-        if ch.isdigit() or sign_start:
+        if ch.isdecimal() or sign_start:
             start = i
             if sign_start:
                 i += 1
@@ -99,7 +107,7 @@ def tokenize_line(text: str, line: int) -> list:
                 neg = k < n and text[k] == "-"
                 if neg:
                     k += 1
-                if k < n and text[k].isdigit():
+                if k < n and text[k].isdecimal():
                     second, k2 = _read_number(text, k)
                     if not (k2 < n and (text[k2].isalnum() or text[k2] == "_")):
                         if "." in first or "." in second:
@@ -146,5 +154,13 @@ def tokenize_line(text: str, line: int) -> list:
             i += 1
             continue
         raise MacroError(line, f"Unexpected character '{ch}' (column {col}).")
-    tokens.append(Token("END", None, n + 1))
+    tokens.append(Token("END", None, n + 1, note=i))
     return tokens
+
+
+def code_part(text: str) -> str:
+    """The code of a line without its note ("# ..."), and no spaces around it."""
+    try:
+        return text[:tokenize_line(text, 0)[-1].note].strip()
+    except MacroError:
+        return text.strip()

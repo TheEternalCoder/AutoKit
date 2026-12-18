@@ -6,8 +6,10 @@ of the Stop flag, so even a tight loop stops at once when you press Esc.
 """
 from __future__ import annotations
 
+import logging
 import math
 import random
+import sys
 import threading
 
 from .. import clock
@@ -18,6 +20,7 @@ from .parser import (AlwaysBlock, AlwaysValue, Assign, Between, Binary, Break, C
 from .values import MacroError, Position, Range, Spot, fmt, is_number, kind_of
 from .debug import Debugger, TestDesk, TestInputs
 
+log = logging.getLogger(__name__)
 REPORT_EVERY = 0.25  # seconds between "which line is running" updates
 
 
@@ -40,6 +43,7 @@ class _Return(Exception):
 
 _NO_VALUE = object()          # what a function gives back when it has no return value
 MAX_DEPTH = 200               # functions calling functions (or themselves): this deep at most
+PY_DEPTH = 10_000             # what Python itself needs for that (each level is a few calls)
 
 
 MIN_ALWAYS_MS = 10       # the fastest an always part may check
@@ -54,6 +58,7 @@ class _Background:
         self.threads: dict = {}
         self.failure = None
         self.main_done = False
+        self.stopped_by_line = False     # a `stop` line in a background part ended the macro
         self.lock_depth = 0
         self.cv = threading.Condition()
         self.pause = threading.Event()   # an interrupting part wants the main code to wait
@@ -125,6 +130,7 @@ class Runtime:
         self.interruptible = False      # the macro has always(..., interrupt) parts
         self.functions: dict = {}       # name -> Function (the macro's own functions)
         self.compiled_functions: dict = {}  # name -> compiled body, for THIS runtime
+        self.frame: dict | None = None  # the values of the function that runs now (its own names)
         self.depth = 0
         self.images = images or {}      # Image Library: lower-case name / id -> (name, file)
         self.picture_cache: dict = {}   # pictures prepared for searching, once per run
@@ -145,11 +151,12 @@ class Runtime:
         self.now = clock.perf
         self.app = None                 # the app link: Timing and Detector commands (Stage 11)
 
-    def child(self, kind: str) -> "Runtime":
-        """A runtime for a background part ("always") or a together: line, on its own thread.
-        It shares the variables, inputs and pictures; it has its own current line."""
+    def child(self, stop=None) -> "Runtime":
+        """A runtime for a background part ("always") or a together: line (with its `stop`), on
+        its own thread. It shares the variables, inputs and pictures; it has its own current
+        line and its own functions' values."""
         main = self.main
-        c = Runtime(self.io, self.stop if kind == "together" else _Either(main), _ChildReport(main.report),
+        c = Runtime(self.io, stop or _Either(main), _ChildReport(main.report),
                     self.screen, self.rng, self.images, self.screen_io, self.desk, main.debug)
         c.vars, c.names, c.picture_cache, c.main = main.vars, main.names, main.picture_cache, main
         c.functions = main.functions
@@ -170,6 +177,7 @@ class Runtime:
                 target()
             except StopMacro:
                 if not (main.stop.is_set() or bg.stop.is_set()):
+                    bg.stopped_by_line = True
                     main.stop.set()          # a `stop` line in a background part stops the macro
             except (_Break, _Continue):
                 self._fail(bg, MacroError(line, "'break' and 'continue' can only be used inside a loop."))
@@ -391,9 +399,10 @@ class Runtime:
 
 # ============================================================================== compiling
 class Compiler:
-    def __init__(self, rt: Runtime, main: bool = True):
+    def __init__(self, rt: Runtime, main: bool = True, own=frozenset()):
         self.rt = rt
         self.main = main      # the main code (not a background part or a together: line)
+        self.own = own        # inside a function: the names of its values (see _user_call)
 
     # -- statements -----------------------------------------------------------------------
     def block(self, stmts) -> list:
@@ -460,6 +469,10 @@ class Compiler:
             key = s.name
             rt.names.setdefault(key, s.spelled)
             variables = rt.vars
+            if key in self.own:
+                def assign_own():
+                    rt.frame[key] = value()
+                return assign_own
 
             def assign():
                 variables[key] = value()
@@ -522,29 +535,31 @@ class Compiler:
         """X = Always(200).SearchForImage(...): a value at once, then kept up to date."""
         rt = self.rt
         first = self.expr(s.expr.call)
-        child = rt.child("always")
-        again = Compiler(child, main=False).expr(s.expr.call)
+        child = rt.child()
+        again = Compiler(child, main=False, own=self.own).expr(s.expr.call)
         interval = self._interval(s.expr.interval, s.line)
         key, name, line = id(s), s.name, s.line
         rt.names.setdefault(name, s.spelled)
         variables = rt.vars
 
         def start():
-            variables[name] = first()
+            frame = rt.frame
+            where = frame if name in self.own else variables
+            where[name] = first()
             gap = interval()
 
             def keep_up():
-                child.line = line
+                child.line, child.frame = line, frame
                 while not child.stop.wait(gap):
-                    variables[name] = again()
+                    where[name] = again()
             rt.start_part(key, keep_up, line)
         return start
 
     def _always_block(self, s):
         """always(50).if Cond: ... end - checked in the background while the macro runs."""
         rt = self.rt
-        child = rt.child("always")
-        comp = Compiler(child, main=False)
+        child = rt.child()
+        comp = Compiler(child, main=False, own=self.own)
         cond = comp.cond(s.cond, "always ... if") if s.cond is not None else None
         body = comp.block(s.body)
         interval = self._interval(s.interval, s.line)
@@ -553,8 +568,10 @@ class Compiler:
 
         def start():
             gap = interval()
+            frame = rt.frame
 
             def watch():
+                child.frame = frame
                 while True:
                     child.line = line
                     if child.stop.is_set():
@@ -573,24 +590,31 @@ class Compiler:
         return start
 
     def _together(self, s):
-        """Every line inside starts at the same time; the block ends when all have ended."""
+        """Every line inside starts at the same time; the block ends when all have ended. An
+        error in one line (or a `stop`) ends the others at once."""
         rt = self.rt
         branches = []
+        group = clock.LinkedStop(rt.stop)
         for stmt in s.body:
-            child = rt.child("together")
-            branches.append((child, Compiler(child, main=False).stmt(stmt)))
+            child = rt.child(group)
+            branches.append((child, Compiler(child, main=False, own=self.own).stmt(stmt)))
         line = s.line
 
         def run_together():
             errors: list = []
+            group.clear()
+            for child, _fn in branches:
+                child.frame, child.depth = rt.frame, rt.depth
 
             def branch(child, fn):
                 try:
                     fn()
                 except (_Break, _Continue):
                     errors.append(MacroError(child.line, "'break' and 'continue' cannot leave a together: block."))
+                    group.set()
                 except BaseException as exc:
                     errors.append(exc)
+                    group.set()
                 finally:
                     child.screen_io.close()
             threads = [threading.Thread(target=branch, args=b, name=f"together-{line}", daemon=True) for b in branches]
@@ -649,6 +673,8 @@ class Compiler:
             key = e.name
             variables = rt.vars
             spelled = e.spelled
+            if key in self.own:
+                return lambda: rt.frame[key]
 
             def read():
                 try:
@@ -773,14 +799,20 @@ class Compiler:
                 a, b = left(), right()
                 if not (is_number(a) and is_number(b)):
                     fail(a, b, {"*": "multiply", "/": "divide", "%": "take the remainder of"}[op])
-                if op == "*":
-                    return a * b
-                if b == 0:
+                if op != "*" and b == 0:
                     raise MacroError(rt.line, "Division by zero.")
-                if op == "/":
-                    q = a / b
-                    return int(q) if q.is_integer() and isinstance(a, int) and isinstance(b, int) else q
-                return a % b
+                try:
+                    if op == "*":
+                        out = a * b
+                        if isinstance(out, int) and out.bit_length() > 4000:
+                            raise OverflowError
+                        return out
+                    if op == "/":
+                        q = a / b
+                        return int(q) if q.is_integer() and isinstance(a, int) and isinstance(b, int) else q
+                    return a % b
+                except OverflowError:
+                    raise MacroError(rt.line, f"The number gets too big ({op}).") from None
             return arith
         if op == "contains":
             def contains():
@@ -826,25 +858,28 @@ class Compiler:
         fn = rt.functions[c.name]
         getters = [self.expr(a) for a in c.args]
         params = [n for n, _ in fn.params]
-        variables = rt.vars
+        own = frozenset(params)
         name, spelled = c.name, fn.spelled
         main = self.main
         run_block = self.run_block
+        for p, sp in fn.params:
+            rt.names.setdefault(p, sp)
+
+        def too_deep(line):
+            return MacroError(line, f"{spelled} calls itself (or other functions) too deep: more than "
+                                    f"{MAX_DEPTH} at once. Something must make it stop.")
 
         def run_function():
             body = rt.compiled_functions.get(name)
             if body is None:     # compiled the first time it is called (it may call itself)
-                body = rt.compiled_functions[name] = Compiler(rt, main=main).block(fn.body)
-            values = [g() for g in getters]
-            if rt.depth >= MAX_DEPTH:
-                raise MacroError(rt.line, f"{spelled} calls itself (or other functions) too deep: more than "
-                                          f"{MAX_DEPTH} at once. Something must make it stop.")
-            saved = [(p, variables.get(p, _NO_VALUE)) for p in params]
-            for p, v in zip(params, values):
-                variables[p] = v
-            for p, (_n, sp) in zip(params, fn.params):
-                rt.names.setdefault(p, sp)
+                body = rt.compiled_functions[name] = Compiler(rt, main=main, own=own).block(fn.body)
+            # Each call has its own values ("frame"), also when the main code and a background
+            # part (or the function itself) call it at the same time.
+            frame = {p: g() for p, g in zip(params, getters)}
             line = rt.line
+            if rt.depth >= MAX_DEPTH:
+                raise too_deep(line)
+            before, rt.frame = rt.frame, frame
             rt.depth += 1
             result = _NO_VALUE
             try:
@@ -853,13 +888,11 @@ class Compiler:
                 result = r.value
             except (_Break, _Continue):
                 raise MacroError(rt.line, "'break' and 'continue' can only be used inside a loop.") from None
+            except RecursionError:
+                raise too_deep(line) from None
             finally:
                 rt.depth -= 1
-                for p, old in saved:
-                    if old is _NO_VALUE:
-                        variables.pop(p, None)
-                    else:
-                        variables[p] = old
+                rt.frame = before
                 rt.line = line
             if result is _NO_VALUE and not as_statement:
                 raise MacroError(line, f"{spelled} did not give back a value (no 'return' with a value ran).")
@@ -909,7 +942,7 @@ class Compiler:
                     args[p.name] = convert(p.kind, getter(), line, name, p.name)
             try:
                 return impl(rt, args)
-            except (MacroError, StopMacro, _Break, _Continue):
+            except (MacroError, StopMacro, _Break, _Continue, RecursionError):
                 raise
             except Exception as exc:  # a failure inside Windows/pynput: say which line
                 raise MacroError(line, f"{name} failed: {exc}") from exc
@@ -952,6 +985,8 @@ def run_macro(cfg: dict, stop, io, report, rng=None) -> dict:
         app = TestApp(app, lambda text: io._write(text))
     rt.app = app
     debug.rt = rt
+    if sys.version_info >= (3, 11) and sys.getrecursionlimit() < PY_DEPTH:
+        sys.setrecursionlimit(PY_DEPTH)      # (from 3.11 on a deep Python call needs no C stack)
     try:
         fns = compile_program(cfg["source"], rt)
     except BaseException:
@@ -968,6 +1003,7 @@ def run_macro(cfg: dict, stop, io, report, rng=None) -> dict:
         while total is None or done < total:
             rt.run_number = done + 1
             rt.vars.clear()  # every run starts fresh
+            rt.frame, rt.depth = None, 0
             rt.bg = _Background()
             report.progress(line=1, run=rt.run_number, total=total)
             try:
@@ -984,6 +1020,13 @@ def run_macro(cfg: dict, stop, io, report, rng=None) -> dict:
     except StopMacro:
         if rt.bg.failure is not None:   # a background part failed: say why the macro stopped
             raise rt.bg.failure from None
+        if rt.bg.stopped_by_line or not stop.is_set():
+            done += 1                   # its own `stop` line: this run ended the way it was written
+    except MacroError:
+        raise
+    except Exception as exc:            # not a mistake in the macro, but say where it happened
+        log.exception("The macro failed")
+        raise MacroError(rt.line, f"This line failed: {exc or type(exc).__name__}") from exc
     finally:
         io.release_all()
         rt.screen_io.close()

@@ -19,13 +19,14 @@ from core.inputs import Inputs
 from core.runner import ToolRunner
 from core.settings import Settings
 from core.state import AppState
+from core.winapi import windll
+from . import share
 from .loop import AppLoop
 
 log = logging.getLogger(__name__)
 
 # Tools whose page exists in the new window (all the tools that are built so far).
 WEB_TOOLS = {"autoclicker", "macro", "autopress", "screenfinder", "screeninfo", "imagelibrary", "timing", "detector"}
-_PICTURE_REFS = re.compile(r'(?:SearchForImage|WaitForImage)\(\s*("(?:[^"\\]|\\.)*"|\d+)', re.I)
 PICK_KEY = "f9"       # confirms a picked mouse position (same as v1)
 RECORD_KEY = "f2"     # starts and stops recording a macro
 PAUSE_KEY = "f10"     # pauses and continues a running macro
@@ -87,27 +88,38 @@ class ToolController:
 
     # -- start / stop -------------------------------------------------------------------------------
     def start(self, data: dict | None = None) -> dict:
-        if self.runner.running:
+        if self.runner.running or self.ctl.closing:
             return {"ok": True, "message": ""}
         if data is not None:
             self.save(data)
         try:
             if self.ctl.pick_active:
-                raise ValueError("Finish the pick first: press F9 (or Esc to cancel).")
+                keys_now = self.ctl.key_texts()
+                raise ValueError(f"Finish the pick first: press {keys_now['pick_key']} (or {keys_now['emergency']} to cancel).")
             if self.ctl.recording:
-                raise ValueError(f"Stop the recording first ({self.ctl.record_key_text()}).")
-            cfg = self.read_config(self.load())
+                raise ValueError(f"Stop the recording first: press {self.ctl.stop_record_text()}.")
+            blocked = self.ctl.blocked_game()
+            if blocked:
+                raise ValueError(f"{blocked} is in front, and it is on your list of games where AutoKit stays off.")
+            cfg = self.read_config(self.run_data())
         except ValueError as exc:
             message = str(exc)
             m = _LINE_RE.match(message)
-            self.ctl.push({"t": "status", "tool": self.id, "kind": "error", "text": message,
-                           "line": int(m.group(1)) if m else None})
+            self.push({"t": "status", "tool": self.id, "kind": "error", "text": message,
+                       "line": int(m.group(1)) if m else None})
             return {"ok": False, "message": message}
         self.last, self.incoming = {}, {}
         self.started_at = time.perf_counter()
         self.runner.start(self.make_work(cfg))
-        self.ctl.push({"t": "status", "tool": self.id, "kind": "running", "text": "Starting..."})
+        self.push({"t": "status", "tool": self.id, "kind": "running", "text": "Starting..."})
         return {"ok": True, "message": ""}
+
+    def run_data(self) -> dict:
+        """The settings that the next run uses."""
+        return self.load()
+
+    def push(self, message: dict) -> None:
+        self.ctl.push(message)
 
     def stop(self) -> None:
         self.runner.stop()
@@ -127,7 +139,7 @@ class ToolController:
         msg = {"t": "status", "tool": self.id, "kind": "running", "text": self.progress_text(data)}
         if "line" in data:
             msg["line"] = data["line"]
-        self.ctl.push(msg)
+        self.push(msg)
 
     def _warning(self, tool_id, run_id, text) -> None:
         if tool_id == self.id:
@@ -137,21 +149,28 @@ class ToolController:
         if error:
             m = _LINE_RE.match(error)
             kind, text = "error", "Stopped: " + error
-            self.ctl.push({"t": "done", "tool": self.id, "kind": kind, "text": text,
-                           "error": error, "line": int(m.group(1)) if m else None})
-            self.ctl.toast(f"{self.tool.name}: {error}", "error", 8000)
+            self.push({"t": "done", "tool": self.id, "kind": kind, "text": text,
+                       "error": error, "line": int(m.group(1)) if m else None})
+            self.ctl.toast(f"{self.name()}: {error}", "error", 8000)
         elif manual:
             kind, text = "info", ("Stopped. " + self.summary(self.last)).strip()
-            self.ctl.push({"t": "done", "tool": self.id, "kind": kind, "text": text})
+            self.push({"t": "done", "tool": self.id, "kind": kind, "text": text})
         else:
             kind, text = "ok", ("Finished. " + self.summary(result or self.last)).strip()
-            self.ctl.push({"t": "done", "tool": self.id, "kind": kind, "text": text})
+            self.push({"t": "done", "tool": self.id, "kind": kind, "text": text})
         stats = getattr(self.ctl, "stats", None)
         if stats is not None and not getattr(self, "test_run", False):      # (a test run did nothing)
             try:
-                stats.add(self.id, self.elapsed(), stats.count_of(self.id, result or self.last), text, kind)
+                stats.add(self.id, self.elapsed(), stats.count_of(self.id, result or self.last), self.history_text(text), kind)
             except Exception:
                 log.exception("Could not count the run")
+
+    def name(self) -> str:
+        return self.tool.name
+
+    def history_text(self, text: str) -> str:
+        """The line in Home > Recent runs."""
+        return text
 
 
 class MacroTool(ToolController):
@@ -168,6 +187,38 @@ class MacroTool(ToolController):
         self._vars_job = None
         self._vars_last = None
         self.test_run = False
+        self.run_id = None      # which macro runs (or ran last), see webapp/macros.py
+        self._next_id = None    # ... and the one that the next start is for (None = the open one)
+        self.last_error: dict = {}      # macro id -> the error of its last run ("Copy for AI")
+
+    def save(self, data: dict) -> None:
+        if isinstance(data, dict):
+            rest = self.ctl.shelf.saved(data)
+            if rest:
+                self.ctl.settings.set("tools.macro", rest)
+
+    def name(self) -> str:
+        label = self.ctl.shelf.label(self.run_id)
+        return f'Macro "{label}"' if label else self.tool.name
+
+    def history_text(self, text: str) -> str:
+        label = self.ctl.shelf.label(self.run_id)
+        return f"{label}: {text}" if label else text
+
+    def push(self, message: dict) -> None:
+        self.ctl.push(dict(message, macro=self.run_id, macro_name=self.ctl.shelf.label(self.run_id)))
+
+    def run_data(self) -> dict:
+        self.run_id = self._next_id or self.ctl.shelf.current
+        return self.ctl.shelf.data(self.run_id)
+
+    def start_one(self, mid) -> dict:
+        """Start one of the macros (not only the one that is open)."""
+        self._next_id = mid
+        try:
+            return self.start()
+        finally:
+            self._next_id = None
 
     def defaults(self) -> dict:
         return {"code": DEFAULT_CODE, "repeat": "Once", "count": "10", "test": False}
@@ -201,13 +252,13 @@ class MacroTool(ToolController):
     def _paused(self, line: int) -> None:
         if not self.runner.running:
             return
-        self.ctl.push({"t": "paused", "tool": self.id, "line": line, "kind": "warn",
-                       "text": f"Paused at line {line}" + (" (test run)" if self.test_run else ""),
-                       "vars": self.debug.snapshot()})
+        self.push({"t": "paused", "tool": self.id, "line": line, "kind": "warn",
+                   "text": f"Paused at line {line}" + (" (test run)" if self.test_run else ""),
+                   "vars": self.debug.snapshot()})
 
     def _resumed(self) -> None:
         if self.runner.running:
-            self.ctl.push({"t": "resumed", "tool": self.id})
+            self.push({"t": "resumed", "tool": self.id})
 
     # -- the Variables list ------------------------------------------------------------------------
     def watch(self, on) -> bool:
@@ -238,12 +289,18 @@ class MacroTool(ToolController):
         self._vars_job = self.ctl.loop.after(self.VARS_EVERY, self._tick_vars)
 
     def start(self, data: dict | None = None) -> dict:
+        running = self.runner.running
         result = super().start(data)
+        if result["ok"] and not running:
+            self.last_error.pop(self.run_id, None)
+            self.ctl.shelf.keep(self.run_id, "Started")
         if result["ok"] and self._vars_wanted() and self._vars_job is None:
             self._vars_job = self.ctl.loop.after(self.VARS_EVERY, self._tick_vars)
         return result
 
     def _done(self, error, result, manual) -> None:
+        if error:
+            self.last_error[self.run_id] = error
         super()._done(error, result, manual)
         if self._vars_wanted():
             self._push_vars(force=True)     # the values at the end stay on screen
@@ -271,7 +328,7 @@ class MacroTool(ToolController):
         if mode == "times":
             try:
                 count = int(float(str(data.get("count", "")).strip()))
-            except ValueError:
+            except (ValueError, OverflowError):
                 raise ValueError("Times: write a whole number, like 10.") from None
             if not 1 <= count <= 1_000_000:
                 raise ValueError("Times must be between 1 and 1,000,000.")
@@ -292,7 +349,8 @@ class MacroTool(ToolController):
         return work
 
     def progress_text(self, data: dict) -> str:
-        text = f"{'Test run' if self.test_run else 'Running'}: line {data.get('line', 1)}"
+        label = self.ctl.shelf.label(self.run_id)
+        text = f"{'Test run' if self.test_run else 'Running'}{f' {label}' if label else ''}: line {data.get('line', 1)}"
         total, run = data.get("total"), data.get("run", 1)
         if total and total > 1:
             text += f", run {run:,} of {total:,}"
@@ -341,6 +399,7 @@ class AppController:
         self.tools: dict = {}
         self._flush_job = None
         self.started = False
+        self.closing = False          # the app is ending
         self.page_connected = False   # the page asked for its data: it can answer hotkeys
         self._hotkey_jobs: dict = {}
         self.window_hwnd = None       # our window (set by main_web once it is on screen)
@@ -364,12 +423,21 @@ class AppController:
         from .stats import StatsService
         self.stats = StatsService(self)          # history and stats (Home page)
         self._timing_ready = True
+        from .macros import MacroShelf
+        self.shelf = MacroShelf(self)            # the macros (tabs), their hotkeys and versions
+        from .guard import GameGuard
+        self.guard = GameGuard(self)             # games where AutoKit stays off
+        from .update import UpdateCheck
+        self.updates = UpdateCheck(self)         # is there a newer AutoKit?
         self._record_job = None
         self._record_minimized = False
         from core.macro.recorder import pynput_mouse_listener
         self.mouse_listener_factory = pynput_mouse_listener
         from . import desktop
         self.clipboard = desktop.set_clipboard
+        self.discord_send = None      # tests: a pretend Discord
+        from core import winutil
+        self.front_title = winutil.Desktop().active_title      # () -> the title of the window in front
         self.read_pixel = _read_pixel
 
     # -- start and stop -------------------------------------------------------------------------
@@ -412,9 +480,11 @@ class AppController:
         for name, (_label, default) in APP_KEYS.items():
             combo = self.combo_setting(name, default)
             if combo:
-                self.hotkeys.register(name, combo, self._app_key_calls[name])
+                self.hotkeys.register(name, combo, self._app_key_calls[name], loose=self._loose_for(name))
         bus.on("record_hotkey", self._on_record_hotkey)
         bus.on("macro_pause_hotkey", lambda: self.tools["macro"].toggle_pause())
+        bus.on("macro_hotkey", self._on_macro_hotkey)
+        self.shelf.register_hotkeys()
         self.timing.register_hotkeys()
         for tool in tools.TOOLS:
             if tool.runnable:
@@ -430,11 +500,10 @@ class AppController:
 
     def shutdown(self) -> None:
         try:
+            self.closing = True        # nothing starts any more
             if self.tray is not None:
                 self.tray.stop()
                 self.tray = None
-            self.stats.save()
-            self.timing.shutdown()      # the stopwatch session is saved, the overlays close
             if self.overlay is not None:
                 self.overlay.cancel()
             if self.recorder is not None:
@@ -446,6 +515,9 @@ class AppController:
                 tool.runner.join(0.3)  # let the workers let go of keys and buttons
             self.inputs.release_everything()
             self.hotkeys.stop()
+            self.bus.flush()           # the runs that ended just now are counted too
+            self.stats.save()
+            self.timing.shutdown()     # the stopwatch session is saved, the overlays close
         finally:
             self.settings.flush()
 
@@ -466,12 +538,18 @@ class AppController:
     def toast(self, text: str, kind: str = "info", ms: int = 3500) -> None:
         self.push({"t": "toast", "kind": kind, "text": text, "ms": ms})
 
+    def _notice(self) -> str:
+        """Something the user must know at the start (once): the settings file was damaged."""
+        text, self.settings.recovered = self.settings.recovered, ""
+        return text
+
     def snapshot(self) -> dict:
         """Everything the page needs when it opens."""
         self.page_connected = True
         s = self.settings
         return {
             "version": paths.VERSION,
+            "seq": getattr(self.pusher, "count", 0),     # messages up to this one are in here already
             "about": {"author": paths.AUTHOR, "project": paths.PROJECT_URL, "license": paths.LICENSE_NAME,
                       "data_dir": str(paths.data_dir()), "exe": paths.FROZEN},
             "theme": s.get("appearance.theme", "dark"),
@@ -486,20 +564,24 @@ class AppController:
                 "running": self.appstate.is_running(t.id),
             } for t in tools.TOOLS],
             "macro": self.tools["macro"].load(),
+            "macros": self.shelf.state(),
             "macro_words": macro_words(),
+            "macro_view": "blocks" if s.get("ui.macro_view") == "blocks" else "code",
             "screen": list(self.screen),
             "settings": dict({tid: t.load() for tid, t in self.tools.items() if tid != "macro"},
                              timing=self.timing.load()),
             "timing": self.timing.state(),
             "detector_schema": _detector_schema(),
+            "discord": self.discord_state(),
+            "blocked_games": self.guard.games(),
+            "update": self.updates.state(),
+            "notice": self._notice(),
             "special_keys": list(keys.SPECIAL_KEYS),
             "key_labels": self.keys.labels(),
             "finder": finder_constants(),
             "finder_libs": _have_vision_libs(),
             "monitors": _monitors(),
-            "pick_key": pretty_combo(self.combo_setting("pick", PICK_KEY)),
-            "record_key": self.record_key_text(),
-            "pause_key": pretty_combo(self.combo_setting("macro_pause", PAUSE_KEY)),
+            **{k: v for k, v in self.key_texts().items() if k in ("pick_key", "record_key", "pause_key")},
             "reference": _reference_data(),
             "macro_examples": _macro_examples(),
             "language_file": LANGUAGE_FILE,
@@ -555,6 +637,10 @@ class AppController:
             raise ValueError(f"Unknown tool: {tool_id}")
         return tool
 
+    def blocked_game(self) -> str:
+        """The game in front that is on the list "AutoKit stays off" ("" = none)."""
+        return self.guard.hit()
+
     def set_tool_running(self, tool_id: str, value: bool) -> dict:
         info = tools.get(tool_id)
         if tool_id not in self.tools:
@@ -579,8 +665,10 @@ class AppController:
         rows = []
         for t in tools.TOOLS:
             if t.runnable and t.hotkey:
-                rows.append({"name": "tool:" + t.id, "group": "Tools", "label": f"{t.name}: start and stop",
+                label = "The macro that is open: start and stop" if t.id == "macro" else f"{t.name}: start and stop"
+                rows.append({"name": "tool:" + t.id, "group": "Tools", "label": label,
                              "combo": self.combo_setting(t.id, t.hotkey), "default": t.hotkey})
+        rows += self.shelf.rows()
         for name, (label, default) in APP_KEYS.items():
             rows.append({"name": name, "group": "The app", "label": label,
                          "combo": self.combo_setting(name, default), "default": default})
@@ -618,43 +706,66 @@ class AppController:
             return {"ok": False, "message": "The emergency stop always needs a key."}
         warn = ""
         if combo:
-            try:
-                parts = keymod.keys_from_combo(combo)
-            except ValueError as exc:
-                return {"ok": False, "message": str(exc)[:1].upper() + str(exc)[1:] + "."}
-            if all(p.group == "Modifiers" for p in parts):
-                return {"ok": False, "message": "Use a key with it (like Ctrl+F6), not only Ctrl, Shift, Alt or Windows."}
+            problem = self.hotkey_problem(combo)
+            if problem:
+                return {"ok": False, "message": problem}
+            parts = keymod.keys_from_combo(combo)
             owners = [o for o in self.hotkeys.find_conflict(combo) if o != name]
             if owners:
                 return {"ok": False, "message": f"{pretty_combo(combo)} is already used by {self.hotkey_label(owners[0])}."}
-            if len(parts) == 1 and parts[0].group in ("Letters", "Digits") or combo in ("space", "enter", "tab", "backspace"):
+            if len(parts) == 1 and parts[0].group in ("Letters", "Numbers", "Symbols") or combo in ("space", "enter", "tab", "backspace"):
                 warn = f"Careful: {pretty_combo(combo)} is also pressed when you type text."
         if name in TIMING_KEYS:
             r = self.timing.set_hotkey(name, combo)
             if not r.get("ok"):
                 return r
+        elif name.startswith("macro:"):
+            self.shelf.set_hotkey(name[6:], combo)
         else:
             key = name[5:] if name.startswith("tool:") else name
+            if name == "pick":
+                self.pick_cancel()              # the button asks for the old key
             self.settings.set("hotkeys." + key, combo or "none")
             self.hotkeys.unregister(name)
             if name.startswith("tool:"):
                 self._register_tool_hotkey(tools.get(key))
             elif combo:
-                self.hotkeys.register(name, combo, self._app_key_calls[name])
-        self._hotkeys_changed()
+                self.hotkeys.register(name, combo, self._app_key_calls[name], loose=self._loose_for(name))
+        self.hotkeys_changed()
         return {"ok": True, "message": warn, "table": self.hotkey_table()}
 
-    def hotkeys_reset(self) -> dict:
-        for r in self.hotkey_table():
-            if r["combo"] != r["default"]:
-                self.hotkey_set(r["name"], "")            # first free them all ...
-        for r in self.hotkey_table():
-            if r["default"] and r["combo"] != r["default"]:
-                self.hotkey_set(r["name"], r["default"])  # ... then give each its own key back
-        self._hotkeys_changed()
-        return {"ok": True, "message": "", "table": self.hotkey_table()}
+    @staticmethod
+    def hotkey_problem(combo: str) -> str:
+        """Why this cannot be a hotkey ("" = it can)."""
+        try:
+            parts = keys.keys_from_combo(combo)
+        except ValueError as exc:
+            return str(exc)[:1].upper() + str(exc)[1:] + "."
+        if all(p.group == "Modifiers" for p in parts):
+            return "Use a key with it (like Ctrl+F6), not only Ctrl, Shift, Alt or Windows."
+        return ""
 
-    def _hotkeys_changed(self) -> None:
+    def hotkeys_reset(self) -> dict:
+        """Every hotkey gets its first key back. The keys of your macros stay, except one that
+        another hotkey needs back."""
+        rows = [r for r in self.hotkey_table() if not r["name"].startswith("macro:")]
+        first = {normalize_combo(r["default"]) for r in rows if r["default"]}
+        gone = []
+        for r in self.shelf.rows():
+            if r["combo"] and normalize_combo(r["combo"]) in first:
+                self.hotkey_set(r["name"], "")
+                gone.append(r["label"].rsplit(":", 1)[0])
+        for r in rows:
+            if r["combo"] != r["default"]:
+                self.hotkey_set(r["name"], "")            # first free them all (Esc's always needs one) ...
+        for r in sorted(rows, key=lambda r: r["name"] != "emergency_stop"):
+            if r["default"]:
+                self.hotkey_set(r["name"], r["default"])  # ... then give each its own key back
+        self.hotkeys_changed()
+        text = f"The macro {' and '.join(gone)} has no hotkey now: another hotkey got that key back." if gone else ""
+        return {"ok": True, "message": text, "table": self.hotkey_table()}
+
+    def hotkeys_changed(self) -> None:
         self.push({"t": "hotkeys", "table": self.hotkey_table(), "keys": self.key_texts()})
 
     def _register_tool_hotkey(self, tool) -> None:
@@ -664,12 +775,34 @@ class AppController:
         self.hotkeys.register(
             "tool:" + tool.id, combo,
             lambda t=tool.id: self.bus.post("tool_hotkey", t, "press"),
-            lambda t=tool.id: self.bus.post("tool_hotkey", t, "release"))
+            lambda t=tool.id: self.bus.post("tool_hotkey", t, "release"),
+            loose=self._loose_for("tool:" + tool.id))
+
+    def _loose_for(self, name: str):
+        """May this hotkey also work while other modifiers are held (HotkeyManager.register)?
+        Esc always stops everything, also with Shift or Ctrl held. A tool's key also works
+        with Shift held (you run in a game), and with anything held when it stops the tool.
+        (Not Ctrl or Alt for a start: Alt+F4 closes a window, it must not start a macro.)
+        Runs inside the keyboard hook: only quick looks."""
+        if name == "emergency_stop":
+            return lambda extra: True
+        if name == "pick":
+            return lambda extra: self._pick is not None
+        if name == "record":
+            return lambda extra: self.recorder is not None
+        if name == "macro_pause":
+            return lambda extra: self.tools["macro"].runner.running
+        tool_id = name.split(":", 1)[1] if name.startswith("tool:") else "macro" if name.startswith("macro:") else ""
+
+        def tool_loose(extra):
+            tool = self.tools.get(tool_id)
+            return extra == {"shift"} or (tool is not None and tool.runner.running)
+        return tool_loose
 
     def _on_tool_hotkey(self, tool_id: str, phase: str) -> None:
         if self.recording:
             if phase == "press":
-                self.toast(f"Recording: tool hotkeys are off. {self.record_key_text()} stops the recording.", "warn", 4000)
+                self.toast(f"Recording: tool hotkeys are off. {self.stop_record_text()} stops the recording.", "warn", 4000)
             return
         tool = self.tools.get(tool_id)
         if tool is not None and tool.hotkey_mode() == "hold":
@@ -698,6 +831,41 @@ class AppController:
         result = self.set_tool_running(tool_id, True)
         if not result["ok"]:
             self.toast(result["message"], "info", 5000)
+
+    def _on_macro_hotkey(self, mid: str) -> None:
+        """A macro's own hotkey: starts it, or stops it. If another macro runs, that one ends first."""
+        if self.recording:
+            self.toast(f"Recording: tool hotkeys are off. {self.stop_record_text()} stops the recording.", "warn", 4000)
+            return
+        tool = self.tools["macro"]
+        if tool.runner.running:
+            same = tool.run_id == mid
+            tool.stop()
+            if not same:
+                self.loop.after(20, self._macro_after, mid, time.monotonic() + 3)
+            return
+        self.macro_run(mid)
+
+    def _macro_after(self, mid: str, until: float) -> None:
+        if self.tools["macro"].runner.running:
+            if time.monotonic() < until:
+                self.loop.after(20, self._macro_after, mid, until)
+            return
+        self.macro_run(mid)
+
+    def macro_run(self, mid: str) -> dict:
+        """Start this macro (one at a time). The open one starts through the page, like with F4:
+        then the code that is on screen right now runs."""
+        if mid == self.shelf.current and self.page_connected:
+            self._cancel_hotkey("macro")
+            self._hotkey_jobs["macro"] = self.loop.after(800, self._hotkey_fallback, "macro")
+            self.push({"t": "hotkey_start", "tool": "macro"})
+            return {"ok": True, "message": ""}
+        tool = self.tools["macro"]
+        result = tool.start_one(mid)
+        if not result["ok"]:
+            self.toast(f"{tool.name()}: {result['message']}", "error", 6000)
+        return result
 
     def _cancel_hotkey(self, tool_id: str) -> None:
         job = self._hotkey_jobs.pop(tool_id, None)
@@ -740,6 +908,9 @@ class AppController:
             return TIMING_KEYS[name][1]
         if name.startswith("tool:"):
             return tools.get(name[5:]).name
+        if name.startswith("macro:"):
+            m = self.shelf.find(name[6:])
+            return f'the macro "{m["name"]}"' if m else "a macro"
         return name
 
     def reserved_owner(self, combo: str):
@@ -762,9 +933,12 @@ class AppController:
             self.overlay.cancel()
         stopped = self.appstate.stop_all()
         self.inputs.release_everything()
+        timer = self.timing.emergency()
         if stopped:
             names = ", ".join(tools.get(t).name for t in stopped)
-            self.toast(f"Emergency stop: stopped {names}.", "warn")
+            self.toast(f"Emergency stop: stopped {names}. {timer}".strip(), "warn")
+        elif timer:
+            self.toast("Emergency stop: " + timer, "warn")
         else:
             self.toast("Emergency stop key works. Nothing was running.", "ok")
 
@@ -776,6 +950,11 @@ class AppController:
     def record_key_text(self) -> str:
         return pretty_combo(self.combo_setting("record", RECORD_KEY))
 
+    def stop_record_text(self) -> str:
+        """The keys that end a recording: "F8 (or Esc)", or only "Esc" when the recorder has no key."""
+        emergency = pretty_combo(self.combo_setting("emergency_stop", "esc"))
+        return f"{self.record_key_text()} (or {emergency})" if self.combo_setting("record", RECORD_KEY) else emergency
+
     def record_options(self) -> dict:
         from core.macro.recorder import DEFAULT_OPTIONS
         saved = self.tools["macro"].load().get("record")
@@ -784,8 +963,10 @@ class AppController:
             opts.update({k: bool(v) for k, v in saved.items() if k in opts})
         return opts
 
-    def _hotkey_keys(self) -> set:
-        """The keys the app uses as hotkeys: they are never recorded."""
+    def _hotkey_combos(self) -> set:
+        """AutoKit's hotkeys, like "f6" and "ctrl+shift+s": they are never recorded. (A hotkey
+        that is a plain letter is: the tools' hotkeys are off during a recording. Only the keys
+        that stop the recording are never part of it.)"""
         from .timing import HOTKEYS as TIMING_KEYS
         names = (["emergency_stop", "pick", "record", "macro_pause"] + [t.id for t in tools.TOOLS if t.runnable]
                  + list(TIMING_KEYS))
@@ -794,8 +975,8 @@ class AppController:
         out = set()
         for n in names:
             combo = self.combo_setting(n, defaults.get(n) or tools.get(n).hotkey or "")
-            if combo and combo != "none":
-                out.add(combo.split("+")[-1])
+            if combo and combo != "none" and (len(combo) > 1 or n in ("emergency_stop", "record")):
+                out.add(normalize_combo(combo))
         return out
 
     def record_start(self, data=None) -> dict:
@@ -808,9 +989,12 @@ class AppController:
             names = ", ".join(tools.get(t).name for t in running)
             return {"ok": False, "message": f"Stop {names} first: a recording must not record a tool."}
         if self.pick_active:
-            return {"ok": False, "message": "Finish the pick first: press F9 (or Esc to cancel)."}
+            keys_now = self.key_texts()
+            return {"ok": False, "message": f"Finish the pick first: press {keys_now['pick_key']} (or {keys_now['emergency']} to cancel)."}
         from core.macro.recorder import Recorder
-        rec = Recorder(ignore_keys=self._hotkey_keys(), own_window=getattr(self.inputs, "over_own_window", None))
+        from core.keys import typed_text
+        rec = Recorder(ignore_keys=self._hotkey_combos(), own_window=getattr(self.inputs, "over_own_window", None),
+                       typed=typed_text)
         try:
             rec.start_mouse(self.mouse_listener_factory)
         except Exception as exc:
@@ -827,7 +1011,7 @@ class AppController:
         self.recorder = rec
         self.hotkeys.set_recorder(rec.on_key)
         self._record_minimized = bool(self.record_options().get("minimize")) and self.window_minimize()
-        self.toast(f"Recording. {self.record_key_text()} (or Esc) stops it.", "info", 4000)
+        self.toast(f"Recording. {self.stop_record_text()} stops it.", "info", 4000)
         self._record_tick()
         log.info("Recording started")
         return {"ok": True, "message": ""}
@@ -853,25 +1037,33 @@ class AppController:
         if self._record_minimized:
             self._record_minimized = False
             self.window_restore()
-        from core.macro.recorder import recording_code
-        pictures = self._save_record_pictures(rec)
-        try:
-            code, info = recording_code(events, self.record_options(), rec.seconds, time.strftime("%Y-%m-%d %H:%M"),
-                                        rec.actions, pictures)
-        except Exception as exc:
-            log.exception("The recording could not be turned into code")
-            code, info = "", {"actions": 0, "lines": 0, "error": str(exc)}
-        log.info("Recording stopped: %d events -> %d lines", len(events), info.get("lines", 0))
         self.push({"t": "recording", "tool": "macro", "on": False, "seconds": round(rec.seconds, 1),
                    "actions": rec.actions})
-        self.push({"t": "recorded", "tool": "macro", "code": code, "info": info, "events": len(events)})
+        pictures, options = self._save_record_pictures(rec), self.record_options()
+        when = time.strftime("%Y-%m-%d %H:%M")
+
+        def make():          # (a long recording takes a few seconds: the app goes on meanwhile)
+            from core.macro.recorder import recording_code
+            try:
+                code, info = recording_code(events, options, rec.seconds, when, rec.actions, pictures)
+            except Exception as exc:
+                log.exception("The recording could not be turned into code")
+                code, info = "", {"actions": 0, "lines": 0, "error": str(exc)}
+            self.loop.call(self._recorded, rec, code, info, len(events))
+        if len(events) > 50_000:
+            self.toast("Writing the code of this long recording...", "info", 3000)
+        threading.Thread(target=make, name="record-code", daemon=True).start()
+        return {"ok": True, "message": ""}
+
+    def _recorded(self, rec, code: str, info: dict, events: int) -> None:
+        log.info("Recording stopped: %d events -> %d lines", events, info.get("lines", 0))
+        self.push({"t": "recorded", "tool": "macro", "code": code, "info": info, "events": events})
         if code:   # (also replaces "Recording. F2 stops it" at the bottom)
             n = info.get("actions", 0)
             self.toast(f"Recorded {n} action{'s' if n != 1 else ''} in {rec.seconds:.1f} s.", "ok", 3000)
         else:
             self.toast("Nothing was recorded." if "error" not in info else
                        "The recording could not be turned into code: " + info["error"], "warn", 5000)
-        return {"ok": True, "message": ""}
 
     def _save_record_pictures(self, rec) -> dict:
         """Smart recording: each click's picture goes into the Image Library."""
@@ -897,6 +1089,16 @@ class AppController:
         if not result["ok"]:
             self.toast(result["message"], "error", 6000)
 
+    def macro_for_ai(self, code) -> dict:
+        """The "Copy for AI" button: the code, what is wrong with it and the whole language."""
+        from core.macro.checker import check
+        from .macros import for_ai
+        code = str(code or "")
+        problems = check(code, self.screen, self.library.names(), tips=False) if code.strip() else []
+        mid = self.shelf.current
+        text = for_ai(code, self.shelf.label(mid), problems, self.tools["macro"].last_error.get(mid, ""))
+        return {"text": text, "problems": len(problems)}
+
     def macro_reference_text(self) -> str:
         from core.macro.reference import reference_text
         return reference_text(paths.VERSION)
@@ -904,6 +1106,8 @@ class AppController:
     # -- which page is on screen (Screen Info shows the mouse only while it is open) ---------------
     def page_shown(self, page_id) -> bool:
         self.visible_page = page_id if isinstance(page_id, str) else None
+        if self._pick is not None and self.visible_page not in (None, self._pick[0]):
+            self.pick_cancel()                 # you went to another page: F9 is not for the old one any more
         self._watch_update()
         if self.keys.watching != (self.visible_page == "settings"):
             self.keys.watch(self.visible_page == "settings")   # the key test light, only while it is seen
@@ -938,9 +1142,13 @@ class AppController:
 
     def pick_start(self, page: str, purpose: str = "") -> bool:
         self.pick_cancel()
+        if not self.combo_setting("pick", PICK_KEY):       # its key was taken away
+            self.push({"t": "picked", "tool": str(page), "for": str(purpose), "pos": None})
+            self.toast('First choose a key for "Pick a spot" in Settings > Hotkeys.', "error", 6000)
+            return False
         self._pick = (str(page), str(purpose))
-        key = pretty_combo(self.combo_setting("pick", PICK_KEY))
-        self.toast(f"Move the mouse to the spot, then press {key}. Esc cancels.", "info", 120000)
+        k = self.key_texts()
+        self.toast(f"Move the mouse to the spot, then press {k['pick_key']}. {k['emergency']} cancels.", "info", 120000)
         self._watch_update()
         return True
 
@@ -1058,19 +1266,22 @@ class AppController:
         self.loop.after(150, sample)
 
     # -- clipboard and our window -----------------------------------------------------------------------
-    def copy_text(self, text) -> dict:
+    def copy_text(self, text, quiet=False) -> dict:
         text = str(text)
         try:
             self.clipboard(text)
         except OSError as exc:
             return {"ok": False, "message": str(exc)}
-        self.toast(f"Copied: {text}", "ok")
+        if not quiet:
+            shown = " ".join(text.split())
+            self.toast(f"Copied: {shown if len(shown) <= 80 else shown[:79] + '…'}", "ok")
         return {"ok": True}
 
     def open_place(self, which: str) -> dict:
-        """Settings > About: open the data folder, the project page or the license (only
-        these three; the page cannot open anything else)."""
-        places = {"data": str(paths.data_dir()), "project": paths.PROJECT_URL, "license": paths.LICENSE_URL}
+        """Settings > About: open the data folder, the project page, the page of the newest
+        version or the license (only these; the page cannot open anything else)."""
+        from .update import PAGE
+        places = {"data": str(paths.data_dir()), "project": paths.PROJECT_URL, "license": paths.LICENSE_URL, "release": PAGE}
         target = places.get(str(which))
         if target is None:
             return {"ok": False}
@@ -1097,6 +1308,53 @@ class AppController:
         from . import desktop
         desktop.restore(self.window_hwnd)
 
+    def windows_list(self) -> list:
+        """The open windows, for the "Choose..." buttons: [{title, program}] (not AutoKit itself)."""
+        from core import winutil
+        return [{"title": title, "program": program} for title, program in winutil.open_windows(self.window_hwnd)][:60]
+
+    # -- Discord (the Detector's "Send a Discord message") --------------------------------------------------
+    def discord_link(self) -> str:
+        from core import private
+        return private.get("discord_webhook")
+
+    def discord_state(self) -> dict:
+        """For the page: it never gets the link itself."""
+        from core import discord
+        link = self.discord_link()
+        return {"set": bool(link), "hidden": discord.hidden(link), "how": discord.HOW}
+
+    def discord_set(self, link) -> dict:
+        from core import discord, private
+        link = str(link or "").strip()
+        if link:
+            try:
+                link = discord.clean_link(link)
+            except discord.DiscordError as exc:
+                return {"ok": False, "message": str(exc)}
+        if not private.put("discord_webhook", link):
+            return {"ok": False, "message": "The link could not be saved."}
+        return {"ok": True, "state": self.discord_state(),
+                "message": "The Discord link is saved. Send a test to check it." if link else "AutoKit forgot the Discord link."}
+
+    def discord_test(self) -> dict:
+        link = self.discord_link()
+        if not link:
+            return {"ok": False, "message": "Put in the Discord link first."}
+
+        def go():
+            from core import discord
+            try:
+                (self.discord_send or discord.send)(link, "Hello from AutoKit: the Discord messages work.", None)
+                self.toast("The test message is in your Discord channel.", "ok", 5000)
+            except discord.DiscordError as exc:
+                self.toast(str(exc), "warn", 8000)
+            except Exception as exc:
+                log.warning("The Discord test failed (%s)", type(exc).__name__)      # (never the text: it may hold the link)
+                self.toast("The test message could not be sent.", "warn", 6000)
+        threading.Thread(target=go, name="discord-test", daemon=True).start()
+        return {"ok": True, "message": "Sending a test message..."}
+
     # -- the Image Library -------------------------------------------------------------------------------
     def library_light(self) -> list:
         return [{"id": i["id"], "name": i["name"], "w": i["w"], "h": i["h"]} for i in self.library.items()]
@@ -1105,10 +1363,10 @@ class AppController:
         self.push({"t": "library", "items": self.library_light()})
 
     def library_list(self) -> list:
-        """For the Image Library page: every picture with a small preview."""
-        out = []
+        """For the Image Library page: every picture with a small preview, and what uses it."""
+        out, used = [], self.library_used()
         for i in self.library.items():
-            out.append(dict(i, preview=self.library.data_url(i)))
+            out.append(dict(i, preview=self.library.data_url(i), used=used.get(i["name"].lower(), [])))
         return out
 
     def _library_call(self, func, *args) -> dict:
@@ -1128,7 +1386,7 @@ class AppController:
         if r["ok"]:
             from core.imagelib import rename_code
             old, new = r["result"]["old"], r["result"]["item"]["name"]
-            self._rewrite_macro(lambda code: rename_code(code, old, new))
+            self._rewrite_code(lambda code: rename_code(code, old, new), {old.lower(): new})
             self.push({"t": "library_renamed", "tool": "macro", "old": old, "new": new})
         return r
 
@@ -1137,19 +1395,49 @@ class AppController:
         changes = r.get("result")
         if r["ok"] and changes:
             from core.imagelib import renumber_code
-            self._rewrite_macro(lambda code: renumber_code(code, changes))
+            self._rewrite_code(lambda code: renumber_code(code, changes))
             self.push({"t": "library_renumbered", "tool": "macro",
                        "changes": {str(k): v for k, v in changes.items()}})
         return r
 
-    def _rewrite_macro(self, change) -> None:
-        """Keep the saved macro code in step with the library (the page does the same to
-        what is on screen, so nothing is lost if the Macro page was never opened)."""
+    def _rewrite_code(self, change, names=None) -> None:
+        """Keep the saved code in step with the library: every macro, and every detector (the
+        picture it looks for, and its macro code). The Macro page does the same to what is on
+        screen. `names`: {old picture name: new name}."""
         data = self.settings.get("tools.macro")
         if isinstance(data, dict) and isinstance(data.get("code"), str):
             code = change(data["code"])
             if code != data["code"]:
                 self.settings.set("tools.macro", dict(data, code=code))
+        self.shelf.rewrite(change)
+        self.tools["detector"].rewrite(change, names or {})
+
+    def library_used(self) -> dict:
+        """picture name (small letters) -> where it is used, in words (for the Image Library page)."""
+        out: dict = {}
+        items = {str(i["id"]): i["name"] for i in self.library.items()}
+
+        def note(key, where):
+            key = str(key).strip('"')
+            name = items.get(key, key).lower()
+            if where not in out.setdefault(name, []):
+                out[name].append(where)
+        for m in self.shelf.list:
+            label = self.shelf.label(m["id"])
+            for ref in share.PICTURE_REFS.findall(m["code"]):
+                note(ref, f'the macro "{label}"' if label else "the macro")
+        for r in self.tools["detector"].load().get("rules") or []:
+            if not isinstance(r, dict):
+                continue
+            where = f'the detector "{r.get("name") or "Detector"}"'
+            trigger = r.get("trigger") if isinstance(r.get("trigger"), dict) else {}
+            if trigger.get("type") == "image" and trigger.get("image"):
+                note(trigger["image"], where)
+            for a in r.get("actions") or []:
+                if isinstance(a, dict) and a.get("type") == "macro":
+                    for ref in share.PICTURE_REFS.findall(str(a.get("code") or "")):
+                        note(ref, where)
+        return out
 
     def library_capture(self, page, purpose="") -> bool:
         """Pick an area with the see-through layer, then keep that part of the screen."""
@@ -1207,10 +1495,10 @@ class AppController:
         if item is None:
             return False
         path = self.library.path(item)
-        minimized = self.window_minimize()
+        minimized = self.window_minimize()       # (False when it was minimized already)
 
         def work():
-            out = {"t": "library_test", "tool": "imagelibrary", "id": item["id"], "found": False}
+            out = {"t": "library_test", "tool": "imagelibrary", "id": item["id"], "file": item["file"], "found": False}
             try:
                 time.sleep(0.35 if minimized else 0)
                 from core import vision
@@ -1252,17 +1540,10 @@ class AppController:
         return profiles.list_profiles(tool_id)
 
     def profile_save(self, tool_id: str, name: str, data: dict) -> dict:
-        if isinstance(data, dict):
-            own_keys = self.keys.export_for({k: v for k, v in data.items() if k != "pictures"})
-            if own_keys:
-                data = dict(data, own_keys=own_keys)   # the user's own keys it uses go with it
-        if tool_id == "macro" and isinstance(data, dict):
-            keys = [k.strip('"') if k.startswith('"') else int(k) for k in _PICTURE_REFS.findall(str(data.get("code", "")))]
-            pictures = self.library.export(keys)
-            if pictures:
-                data = dict(data, pictures=pictures)   # the pictures are saved inside the profile
-        try:
-            saved = profiles.save_profile(tool_id, name, data)
+        if not isinstance(data, dict):
+            return {"ok": False, "message": "There is nothing to save."}
+        try:       # (with the pictures, sounds and own keys it uses)
+            saved = profiles.save_profile(tool_id, name, share.complete(self, tool_id, data))
         except (ValueError, OSError) as exc:
             return {"ok": False, "message": str(exc)}
         return {"ok": True, "name": saved, "list": profiles.list_profiles(tool_id)}
@@ -1282,7 +1563,35 @@ class AppController:
                 self.toast(f"Added {len(added)} picture{'s' if len(added) != 1 else ''} from the profile to the Image Library.",
                            "ok", 5000)
             data = {k: v for k, v in data.items() if k != "pictures"}
+        if isinstance(data, dict) and data.get("sounds"):
+            share.add_sounds(data["sounds"], only_missing=True)
+            data = {k: v for k, v in data.items() if k != "sounds"}
         return data
+
+    # -- Share and Import (webapp/share.py) ------------------------------------------------------------
+    def profile_share(self, tool_id: str, name: str, data: dict) -> dict:
+        """The file for the Share button (the page saves it where you choose)."""
+        try:
+            return {"ok": True, **share.pack(self, tool_id, name, data)}
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def share_look(self, text) -> dict:
+        """What is in a shared file, before anything is taken from it."""
+        try:
+            return {"ok": True, **share.look(text)}
+        except ValueError as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def share_add(self, text) -> dict:
+        """Import, after the OK: it becomes a profile. Nothing starts."""
+        try:
+            r = share.add(self, text)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "message": str(exc)}
+        self.library_changed()
+        log.info("Imported a profile for %s", r["tool"])
+        return {"ok": True, **r}
 
     def profile_delete(self, tool_id: str, name: str) -> list:
         profiles.delete_profile(tool_id, name)
@@ -1341,8 +1650,7 @@ def _read_pixel(x: int, y: int):
 
 def _main_screen_size() -> tuple:
     try:
-        import ctypes
-        user32 = ctypes.windll.user32
+        user32 = windll.user32
         return int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
     except Exception:
         return 1920, 1080

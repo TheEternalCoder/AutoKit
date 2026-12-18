@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "AutoKit"
-VERSION = "V2"
+VERSION = "V2.1.0"
 AUTHOR = "TheEternalCoder"
 PROJECT_URL = f"https://github.com/{AUTHOR}/AutoKit"
 LICENSE_NAME = "CC BY-NC-SA 4.0"

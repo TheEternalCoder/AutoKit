@@ -16,12 +16,15 @@ makes the whole computer's input lag). Turning them into code happens afterwards
 Events (all times from time.perf_counter, in seconds):
   ("move", t, x, y)  ("down", t, button, x, y)  ("up", t, button, x, y)
   ("scroll", t, amount, x, y)  ("kdown", t, name)  ("kup", t, name)
+A "kdown" may have one value more: the letter that the key wrote in the window in front (its
+keyboard language counts), or None if it wrote none.
 """
 from __future__ import annotations
 
 import math
 import threading
 import time
+from bisect import bisect_left, bisect_right
 
 MAX_EVENTS = 400_000          # about 6 minutes of a 1000 Hz mouse; clicks and keys are always kept
 CLICK_SLOP = 6                # moving less than this while a button is down is still a click
@@ -40,6 +43,7 @@ MOD_NAMES = {"shift": "shift", "shift_l": "shift", "shift_r": "shift", "ctrl": "
 _SYMBOL_CHARS = {"minus": "-", "equals": "=", "left_bracket": "[", "right_bracket": "]", "backslash": "\\",
                  "semicolon": ";", "quote": "'", "comma": ",", "period": ".", "slash": "/", "backtick": "`"}
 MOD_ORDER = ("ctrl", "alt", "shift", "win")
+_ASK = object()               # an event without the letter: go by the name of the key
 MOD_TEXT = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "win": "Win"}
 DEFAULT_OPTIONS = {"moves": True, "clicks": True, "keys": True, "type_text": True, "waits": True, "pictures": False}
 PICTURE_HALF = 30             # smart recording: a 60x60 picture around each click
@@ -52,9 +56,11 @@ class Recorder:
     """Collects events from the mouse hook and the app's keyboard hook. Every callback
     only appends to a list (they run inside Windows input hooks)."""
 
-    def __init__(self, ignore_keys=(), own_window=None, clock=time.perf_counter):
+    def __init__(self, ignore_keys=(), own_window=None, clock=time.perf_counter, typed=None):
         self.events: list = []
-        self.ignore_keys = {k.lower() for k in ignore_keys}   # the app's own hotkeys
+        self.ignore_keys = {k.lower() for k in ignore_keys}   # the app's own hotkeys ("f6", "ctrl+shift+s")
+        self.typed = typed        # (key name, shift, altgr) -> the letter it writes now, or None
+        self._ignored: set = set()      # hotkeys that are held now (their release is not recorded either)
         self.own_window = own_window                          # pos -> True over our window
         self.clock = clock
         self.started = clock()
@@ -102,20 +108,51 @@ class Recorder:
         if self.stopped is not None or not name:
             return
         name = name.lower()
-        if name in self.ignore_keys:
-            return
         key = MOD_NAMES.get(name, name)
-        if kind == "kdown":
+        if kind != "kdown":
+            self._ignored.discard(key)
             if key in self._held_keys:
-                return
+                self._held_keys.discard(key)
+                self.events.append((kind, self.clock(), key))
+            return
+        if key in self._held_keys or key in self._ignored:
+            return
+        if key in MOD_ORDER:
             self._held_keys.add(key)
-            if key not in MOD_NAMES.values():
-                self.actions += 1
-        else:
-            if key not in self._held_keys:
-                return
-            self._held_keys.discard(key)
-        self.events.append((kind, self.clock(), key))
+            self.events.append((kind, self.clock(), key))
+            return
+        mods = {m for m in MOD_ORDER if m in self._held_keys}
+        combo = "+".join([m for m in MOD_ORDER if m in mods] + [key])
+        if key in self.ignore_keys or combo in self.ignore_keys:      # one of AutoKit's hotkeys
+            self._ignored.add(key)
+            self._forget(mods)
+            return
+        self._held_keys.add(key)
+        self.actions += 1
+        if self.typed is None:
+            self.events.append((kind, self.clock(), key))
+            return
+        t, letter = self.clock(), None
+        if "win" not in mods and ("ctrl" in mods) == ("alt" in mods):       # (Ctrl + Alt = AltGr)
+            try:
+                letter = self.typed(name, "shift" in mods, "ctrl" in mods)
+            except Exception:
+                letter = _ASK
+        self.events.append((kind, t, key) if letter is _ASK else (kind, t, key, letter))
+
+    def _forget(self, mods: set) -> None:
+        """Ctrl and Shift were only pressed for the hotkey Ctrl+Shift+S: they are not recorded
+        either. (If something else was done while they were held, they stay.)"""
+        mods = set(mods)
+        for i in range(len(self.events) - 1, max(-1, len(self.events) - 3000), -1):
+            e = self.events[i]
+            if e[0] == "move":
+                continue
+            if e[0] != "kdown" or e[2] not in mods:
+                break
+            del self.events[i]
+            mods.discard(e[2])
+            self._held_keys.discard(e[2])
 
     # -- start / stop -----------------------------------------------------------------------
     def start_mouse(self, listener_factory) -> None:
@@ -267,8 +304,11 @@ def _ms(seconds: float, step: int = 10) -> int:
     return int(round(seconds * 1000 / step) * step)
 
 
-def _typed_char(name: str, mods: set):
-    """The character a key press typed, or None if it is not plain typing."""
+def _typed_char(name: str, mods: set, letter=_ASK):
+    """The character a key press typed, or None if it is not plain typing. `letter`: what it
+    wrote in the window in front, when the recorder asked Windows."""
+    if letter is not _ASK:
+        return letter
     if mods & {"ctrl", "alt", "win"}:
         return None
     if name == "space":
@@ -294,7 +334,10 @@ def generate(events: list, options: dict | None = None, start: float | None = No
     items: list = []
 
     # ---------------------------------------------------------------- the mouse
+    # (a long recording has 100,000s of moves: every "which ones are between ..." is a search
+    # in a sorted list, never a walk through all of them)
     moves = [e for e in events if e[0] == "move"]
+    move_times = [m[1] for m in moves]
     drag_spans: list = []
     if opt["clicks"]:
         downs: dict = {}
@@ -304,7 +347,7 @@ def generate(events: list, options: dict | None = None, start: float | None = No
                 downs[e[2]] = e
             elif e[0] == "up" and e[2] in downs:
                 d = downs.pop(e[2])
-                path = [m for m in moves if d[1] <= m[1] <= e[1]]
+                path = moves[bisect_left(move_times, d[1]):bisect_right(move_times, e[1])]
                 far = max([_dist((d[3], d[4]), (m[2], m[3])) for m in path] + [_dist((d[3], d[4]), (e[3], e[4]))])
                 if far > CLICK_SLOP:
                     drag_spans.append((d[1], e[1]))
@@ -349,42 +392,41 @@ def generate(events: list, options: dict | None = None, start: float | None = No
         mods_now: set = set()
         for e in events:
             if e[0] == "kdown":
-                held[e[2]] = (e[1], set(mods_now))
+                held[e[2]] = (e[1], set(mods_now), e[3] if len(e) > 3 else _ASK)
                 if e[2] in MOD_ORDER:
                     mods_now.add(e[2])
             elif e[0] == "kup" and e[2] in held:
-                t0, mods = held.pop(e[2])
+                t0, mods, letter = held.pop(e[2])
                 mods_now.discard(e[2])
-                presses.append([e[2], t0, e[1], mods])
-        for name, (t0, mods) in held.items():
-            presses.append([name, t0, end_t, mods])
+                presses.append([e[2], t0, e[1], mods, letter])
+        for name, (t0, mods, letter) in held.items():
+            presses.append([name, t0, end_t, mods, letter])
         presses.sort(key=lambda p: p[1])
-        mouse_starts = [i.t0 for i in items]
+        mouse_starts = sorted(i.t0 for i in items)
         keys = [p for p in presses if p[0] not in MOD_ORDER]
+        key_times = [k[1] for k in keys]
         for m in [p for p in presses if p[0] in MOD_ORDER]:
-            name, t0, t1, _ = m
-            inside_keys = [k for k in keys if t0 <= k[1] <= t1]
-            if any(t0 <= s <= t1 for s in mouse_starts):
+            name, t0, t1 = m[:3]
+            inside_keys = keys[bisect_left(key_times, t0):bisect_right(key_times, t1)]
+            if bisect_left(mouse_starts, t0) < bisect_right(mouse_starts, t1):
                 # held while clicking (Shift+click, Ctrl+drag): written as KeyDown / KeyUp
                 items.append(_Item(t0, t0, "keydown", key=key_text(name), order=-1))
                 items.append(_Item(t1, t1, "keyup", key=key_text(name), order=1))
                 for k in inside_keys:
                     k[3] = k[3] - {name}
+                    if k[4] is not _ASK and name in ("ctrl", "alt"):
+                        k[4] = None
             elif not inside_keys:
                 items.append(_Item(t0, t1, "press", key=key_text(name), hold=t1 - t0))
-        others = sorted([i.t0 for i in items] + [k[1] for k in keys])
+        others = sorted([i.t0 for i in items] + key_times)
         typing: list = []
-        for name, t0, t1, mods in keys:
-            if "+" == name and mods:
-                continue  # a combo with the + key cannot be written (the + joins the keys)
-            ch = _typed_char(name, mods) if opt["type_text"] else None
+        for name, t0, t1, mods, letter in keys:
+            ch = _typed_char(name, mods, letter) if opt["type_text"] else None
             if ch is not None and t1 - t0 <= TYPE_MAX_HOLD:
                 typing.append(_Item(t0, t1, "char", ch=ch))
                 continue
             combo = "+".join([MOD_TEXT[m] for m in MOD_ORDER if m in mods] + [key_text(name)])
-            if name == "+":
-                combo = "+"
-            busy = any(t0 < s < t1 for s in others if s != t0)
+            busy = bisect_right(others, t0) < bisect_left(others, t1)
             if busy and t1 - t0 > 0.15:
                 items.append(_Item(t0, t0, "keydown", key=combo, order=-1))
                 items.append(_Item(t1, t1, "keyup", key=combo, order=1))
@@ -395,7 +437,7 @@ def generate(events: list, options: dict | None = None, start: float | None = No
         other_starts = sorted(i.t0 for i in items)
         run = None
         for c in sorted(typing, key=lambda c: c.t0):
-            between = run is not None and any(run.data["last"] < s < c.t0 for s in other_starts)
+            between = run is not None and bisect_right(other_starts, run.data["last"]) < bisect_left(other_starts, c.t0)
             if run is not None and not between and c.t0 - run.data["last"] <= TYPE_GAP:
                 run.data["text"] += c.data["ch"]
                 run.data["starts"].append(c.t0)
@@ -406,17 +448,19 @@ def generate(events: list, options: dict | None = None, start: float | None = No
                 items.append(run)
 
     # ---------------------------------------------------------------- mouse movement
-    def in_drag(t):
-        return any(a <= t <= b for a, b in drag_spans)
-
     if opt["moves"]:
-        free = [m for m in moves if not in_drag(m[1])]
+        free, at = [], 0                          # the moves that are not part of a drag
+        for a, b in sorted(drag_spans):
+            a, b = max(at, bisect_left(move_times, a)), bisect_right(move_times, b)
+            free += moves[at:a]
+            at = max(at, b)
+        free += moves[at:]
         cuts = sorted(i.t0 for i in items)
         strokes: list = []
         for m in free:
             if strokes:
                 last = strokes[-1][-1]
-                cut = any(last[0] < c <= m[1] for c in cuts)
+                cut = bisect_right(cuts, last[0]) < bisect_right(cuts, m[1])
                 if not cut and m[1] - last[0] <= STROKE_GAP:
                     strokes[-1].append(m[1:])
                     continue

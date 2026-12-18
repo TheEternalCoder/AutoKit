@@ -10,6 +10,8 @@ from __future__ import annotations
 import sys
 import time
 
+from .winapi import windll
+
 IS_WINDOWS = sys.platform == "win32"
 
 
@@ -40,8 +42,121 @@ def _title(u, hwnd) -> str:
     return buf.value
 
 
+def front_window_box():
+    """(left, top, right, bottom) of the window in front, without its invisible border, or None."""
+    if not IS_WINDOWS:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    hwnd = _user32().GetForegroundWindow()
+    if not hwnd:
+        return None
+    r = wintypes.RECT()
+    try:        # DWMWA_EXTENDED_FRAME_BOUNDS
+        if windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:
+            raise OSError
+    except (OSError, AttributeError):
+        if not windll.user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r)):
+            return None
+    return (r.left, r.top, r.right, r.bottom) if r.right > r.left and r.bottom > r.top else None
+
+
+def front_window() -> tuple:
+    """(title, program) of the window in front, like ("Roblox", "robloxplayerbeta.exe")."""
+    if not IS_WINDOWS:
+        return "", ""
+    u = _user32()
+    hwnd = u.GetForegroundWindow()
+    if not hwnd:
+        return "", ""
+    return _title(u, hwnd), program_of(hwnd)
+
+
+def open_windows(own=None) -> list:
+    """[(title, program)] of the open windows, the one used last first. `own`: our own window."""
+    if not IS_WINDOWS:
+        return []
+    out, seen = [], set()
+    for hwnd, title in Desktop()._windows():
+        title = " ".join(title.split())
+        if hwnd == own or not title or title in ("Program Manager", "Windows Input Experience", "Settings Host") or _hidden(hwnd):
+            continue
+        program = program_of(hwnd)
+        if (title, program) not in seen:
+            seen.add((title, program))
+            out.append((title, program))
+    return out
+
+
+def _hidden(hwnd) -> bool:
+    """Windows keeps some store apps as "open" windows that nobody can see (they are "cloaked")."""
+    import ctypes
+    from ctypes import wintypes
+    value = ctypes.c_int(0)
+    try:        # DWMWA_CLOAKED
+        windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 14, ctypes.byref(value), ctypes.sizeof(value))
+    except (OSError, AttributeError):
+        return False
+    return value.value != 0
+
+
+def is_autokit_window(hwnd, program_ok=("msedge.exe", "chrome.exe", "msedgewebview2.exe")) -> bool:
+    """Is this (still) a window that shows AutoKit's page? Its title alone does not say it: a
+    File Explorer window of a folder called AutoKit has the same title."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    from ctypes import wintypes
+    if not windll.user32.IsWindow(wintypes.HWND(hwnd)) or _title(_user32(), hwnd).strip() != "AutoKit":
+        return False
+    program = program_of(hwnd)
+    return program in program_ok or program.startswith(("autokit", "python")) or not program
+
+
+def autokit_windows() -> list:
+    """Every open window that shows AutoKit's page (also one of another version)."""
+    if not IS_WINDOWS:
+        return []
+    return [hwnd for hwnd, title in Desktop()._windows() if title.strip() == "AutoKit" and is_autokit_window(hwnd)]
+
+
+def program_of(hwnd) -> str:
+    """The name of the program a window belongs to, in small letters ("" if it cannot be read)."""
+    if not IS_WINDOWS or not hwnd:
+        return ""
+    import ctypes
+    from ctypes import wintypes
+    pid = wintypes.DWORD()
+    _user32().GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return ""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k.OpenProcess(0x1000, False, pid.value)          # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if not k.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return ""
+        return buf.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    finally:
+        k.CloseHandle(handle)
+
+
 class Desktop:
     """The real Windows desktop."""
+
+    def titles(self) -> list:
+        """The titles of the open windows (each one once), in their order on the desktop."""
+        out = []
+        for _hwnd, title in self._windows():
+            if title not in out:
+                out.append(title)
+        return out
 
     def active_title(self) -> str:
         if not IS_WINDOWS:
@@ -85,7 +200,6 @@ class Desktop:
         if hit is None:
             return False
         hwnd = hit[0]
-        import ctypes
         u = _user32()
         if u.IsIconic(hwnd):
             u.ShowWindow(hwnd, 9)                    # SW_RESTORE
@@ -93,7 +207,7 @@ class Desktop:
             return True
         # Windows only lets the program the user is using take the front. The usual way
         # around it: join that program's input for a moment, then ask again.
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = windll.kernel32
         fg = u.GetForegroundWindow()
         mine = kernel32.GetCurrentThreadId()
         theirs = u.GetWindowThreadProcessId(fg, None) if fg else 0

@@ -18,7 +18,9 @@ import time
 import weakref
 
 from . import clock, keys
+from .hotkeys import OWN_MARK
 from .keys import keys_from_combo
+from .winapi import windll
 
 _BUTTONS = {"left": "left", "right": "right", "middle": "middle"}
 IS_WINDOWS = sys.platform == "win32"
@@ -43,6 +45,25 @@ class _INPUT(ctypes.Structure):
     _fields_ = [("type", ctypes.c_uint32), ("u", _INPUT_UNION)]
 
 
+_own_tick = [0]          # GetTickCount of the last click, key or move that AutoKit itself made
+_own_moves = [0]         # how many times AutoKit itself moved the mouse
+
+
+def mark_own() -> None:
+    """AutoKit made an input just now. Windows counts it as input of yours; the Detector's
+    "you are away / you come back" must not (see core/activity.py)."""
+    if IS_WINDOWS:
+        _own_tick[0] = windll.kernel32.GetTickCount() & 0xFFFFFFFF
+
+
+def last_own_tick() -> int:
+    return _own_tick[0]
+
+
+def own_moves() -> int:
+    return _own_moves[0]
+
+
 _CLICK_FLAGS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
 _INPUT_PAIR = _INPUT * 2
 
@@ -56,7 +77,9 @@ def send_click(button: str) -> bool:
     down, up = _CLICK_FLAGS[button]
     pair = _INPUT_PAIR(_INPUT(type=0, u=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, down, 0, None))),
                        _INPUT(type=0, u=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, up, 0, None))))
-    return ctypes.windll.user32.SendInput(2, pair, ctypes.sizeof(_INPUT)) == 2
+    ok = windll.user32.SendInput(2, pair, ctypes.sizeof(_INPUT)) == 2
+    mark_own()
+    return ok
 
 
 def send_relative_move(dx: int, dy: int) -> None:
@@ -65,7 +88,9 @@ def send_relative_move(dx: int, dy: int) -> None:
     if not IS_WINDOWS:
         raise OSError("Relative mouse moves are only supported on Windows")
     inp = _INPUT(type=0, u=_INPUT_UNION(mi=_MOUSEINPUT(int(dx), int(dy), 0, 0x0001, 0, None)))
-    ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp))
+    windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp))
+    _own_moves[0] += 1
+    mark_own()
 
 
 _KEY_EXTENDED, _KEY_UP, _KEY_UNICODE, _KEY_SCANCODE = 0x0001, 0x0002, 0x0004, 0x0008
@@ -77,10 +102,12 @@ def key_input(info, up: bool, game: bool = False):
 
     Normal: the virtual key + its scan code (what a real keyboard sends, most apps read the
     virtual key). Game mode: ONLY the hardware scan code - games that read the keyboard
-    directly (DirectInput / raw input) ignore virtual keys."""
+    directly (DirectInput / raw input) ignore virtual keys.
+
+    OWN_MARK goes along with it, so our keyboard hook knows that AutoKit pressed it."""
     flags = _KEY_UP if up else 0
     if info.char and not info.vk:
-        return _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(0, ord(info.char[0]), flags | _KEY_UNICODE, 0, None)))
+        return _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(0, ord(info.char[0]), flags | _KEY_UNICODE, 0, OWN_MARK)))
     scan, ext = info.scan, info.ext
     if not scan and info.vk:
         if info.vk not in _scan_cache:
@@ -90,8 +117,8 @@ def key_input(info, up: bool, game: bool = False):
     if ext:
         flags |= _KEY_EXTENDED
     if (game or not info.vk) and scan:
-        return _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(0, scan, flags | _KEY_SCANCODE, 0, None)))
-    return _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(info.vk, scan, flags, 0, None)))
+        return _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(0, scan, flags | _KEY_SCANCODE, 0, OWN_MARK)))
+    return _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(info.vk, scan, flags, 0, OWN_MARK)))
 
 
 def _char_parts(info, up: bool) -> list:
@@ -116,6 +143,11 @@ def type_parts(ch: str, caps: bool, layout, find=None) -> list:
     if ch in _TYPE_SPECIAL:
         k = keys.BUILTIN[_TYPE_SPECIAL[ch]]
         return [(k, False), (k, True)]
+    if ord(ch[0]) > 0xFFFF:              # an emoji: Windows wants it as two halves (UTF-16)
+        pair = ch.encode("utf-16-le")
+        halves = [chr(int.from_bytes(pair[i:i + 2], "little")) for i in (0, 2)]
+        infos = [keys.KeyInfo(ch, ch, "Characters", char=h) for h in halves]
+        return [(i, up) for i in infos for up in (False, True)]
     found = (find or keys.char_keys_in)(ch, layout)
     uni = keys.KeyInfo(ch, ch, "Characters", char=ch)
     if not found or found[0] in (0, 0xFF) or found[1] & ~0x07:
@@ -133,13 +165,16 @@ def type_parts(ch: str, caps: bool, layout, find=None) -> list:
 def send_key(info, up: bool, game: bool = False) -> bool:
     """One key down or up through Windows' SendInput."""
     inp = key_input(info, up, game)
-    return ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp)) == 1
+    ok = windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp)) == 1
+    mark_own()
+    return ok
 
 
 if IS_WINDOWS:
     from ctypes import wintypes
 
-    _user32 = ctypes.windll.user32
+    _user32 = windll.user32
+    _user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
     _user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
     _user32.WindowFromPoint.argtypes = [wintypes.POINT]
     _user32.WindowFromPoint.restype = wintypes.HWND
@@ -218,6 +253,8 @@ class _Base:
 
     def move_to(self, x, y) -> None:
         self.mouse.position = (int(x), int(y))
+        _own_moves[0] += 1
+        mark_own()
 
     def move_by(self, dx, dy, raw: bool = False) -> None:
         if raw:
@@ -236,9 +273,11 @@ class _Base:
         if hold_s <= 0:
             if not send_click(button):
                 self.mouse.click(self._button(button))
+                mark_own()
             return True
         btn = self._button(button)
         self.mouse.press(btn)
+        mark_own()
         self._held_buttons.add(btn)
         try:
             if stop is not None:
@@ -247,6 +286,7 @@ class _Base:
                 time.sleep(hold_s)
         finally:
             self.mouse.release(btn)
+            mark_own()
             self._held_buttons.discard(btn)
         return True
 
@@ -257,17 +297,20 @@ class _Base:
             return False
         btn = self._button(button)
         self.mouse.press(btn)
+        mark_own()
         self._held_buttons.add(btn)
         return True
 
     def button_up(self, button: str) -> None:
         btn = self._button(button)
         self.mouse.release(btn)
+        mark_own()
         self._held_buttons.discard(btn)
 
     def scroll(self, amount: int) -> None:
         """Scroll the wheel: positive = up, negative = down (one step = one notch)."""
         self.mouse.scroll(0, int(amount))
+        mark_own()
 
     # -- keyboard -----------------------------------------------------------------------
     # Keys are KeyInfo (core.keys). On Windows they go out through SendInput (exact keys,

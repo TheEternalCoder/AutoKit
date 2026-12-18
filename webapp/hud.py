@@ -8,6 +8,7 @@ JSON lines on stdin and writes events (an overlay was dragged) as JSON lines on 
   {"op": "tools", "tools": {...}}   {"op": "vars", "vars": {...}}
   {"op": "move", "on": true}   drag mode (even click-through overlays can be dragged)
   {"op": "flash", "text": "...", "ms": 3000}   a big message for a moment
+  {"op": "box", "rect": [x, y, w, h], "text": "...", "good": true, "ms": 2200}   a frame around a spot
   {"op": "quit"}
 The stopwatch and the timer count on their own here (from the last "state"), so the app
 sends nothing while they run. HudModel (what each overlay says) needs no window: it is
@@ -17,16 +18,44 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import sys
 import threading
 import time
 
-from core import timefmt
+from core import display, timefmt
+from core.winapi import windll
 
 KEY = "#010203"                 # the "see-through" color (rounded corners, no background)
 STATUS_COLORS = {"Running": "#8BFF8B", "Paused": "#FFD27F", "Idle": "#BFBFBF"}
 SIZES = {"big": 1.35, "normal": 1.0, "small": 0.65}
 IS_WINDOWS = sys.platform == "win32"
+
+
+def _number(value, default: int, lo: int, hi: int) -> int:
+    try:
+        return int(max(lo, min(hi, float(value))))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def clean_overlay(ov: dict) -> dict:
+    """The settings of one overlay with every value usable: one odd value (from a damaged
+    settings file, or a text typed into a number box) must not stop all the overlays."""
+    out = dict(ov)
+    for key, default, lo, hi in (("margin", 12, 0, 2000), ("opacity", 80, 5, 100), ("size", 18, 6, 200), ("pad", 14, 0, 200),
+                                 ("radius", 14, 0, 200), ("x", 0, -20_000, 20_000), ("y", 0, -20_000, 20_000)):
+        out[key] = _number(ov.get(key, default), default, lo, hi)
+    for key, default in (("color", "#FFFFFF"), ("bg", "#3A3A3A")):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(ov.get(key) or "")):
+            out[key] = default
+        elif str(ov[key]).upper() == KEY:            # the see-through color itself would be a hole
+            out[key] = "#000000"
+    out["font"] = str(ov.get("font") or "Consolas")[:60]
+    out["align"] = ov.get("align") if ov.get("align") in ("left", "right", "center") else "center"
+    items = ov.get("items") if isinstance(ov.get("items"), list) else []
+    out["items"] = [dict(i, size=i.get("size") if isinstance(i.get("size"), str) else None) for i in items if isinstance(i, dict)]
+    return out
 
 
 # ============================================================================ what is shown
@@ -44,7 +73,7 @@ class HudModel:
     def apply(self, cmd: dict) -> None:
         op = cmd.get("op")
         if op == "config":
-            self.overlays = [o for o in cmd.get("overlays") or [] if isinstance(o, dict) and o.get("id")]
+            self.overlays = [clean_overlay(o) for o in cmd.get("overlays") or [] if isinstance(o, dict) and o.get("id")]
         elif op == "state":
             if isinstance(cmd.get("sw"), dict):
                 self.sw, self.sw_at = dict(self.sw, **cmd["sw"]), self.perf()
@@ -113,8 +142,9 @@ class HudModel:
         return bool(("stopwatch" in kinds and self.sw.get("running")) or ("timer" in kinds and self.timer.get("running")))
 
     @staticmethod
-    def place(ov: dict, w: int, h: int, screen_w: int, screen_h: int) -> tuple:
-        """Where an overlay goes (its top-left corner)."""
+    def place(ov: dict, w: int, h: int, screen_w: int, screen_h: int, screens=()) -> tuple:
+        """Where an overlay goes (its top-left corner). The corners are those of the main
+        screen; one that you dragged to another screen (`screens`: all of them) stays there."""
         m = int(ov.get("margin", 12))
         anchor = ov.get("anchor", "free")
         if anchor == "top-left":
@@ -128,6 +158,9 @@ class HudModel:
         if anchor == "top-center":
             return (screen_w - w) // 2, m
         x, y = int(ov.get("x", 0)), int(ov.get("y", 0))
+        for s in screens:
+            if min(x + w, s["right"]) - max(x, s["left"]) >= 20 and s["top"] <= y <= s["bottom"] - 20:
+                return x, y
         return max(-w + 20, min(x, screen_w - 20)), max(0, min(y, screen_h - 20))
 
 
@@ -136,7 +169,7 @@ def _foreground_title() -> str:
     if not IS_WINDOWS:
         return ""
     import ctypes
-    u = ctypes.windll.user32
+    u = windll.user32
     hwnd = u.GetForegroundWindow()
     buf = ctypes.create_unicode_buffer(512)
     u.GetWindowTextW(hwnd, buf, 512)
@@ -146,8 +179,7 @@ def _foreground_title() -> str:
 def _set_click_through(win, on: bool) -> None:
     if not IS_WINDOWS:
         return
-    import ctypes
-    u = ctypes.windll.user32
+    u = windll.user32
     try:
         hwnd = u.GetParent(win.winfo_id()) or win.winfo_id()
         style = u.GetWindowLongW(hwnd, -20)
@@ -234,7 +266,7 @@ class OverlayWindow:
             y += lh
         if self._drag is None:                       # not while it is being dragged
             self.size = (w, h)
-            px, py = HudModel.place(cfg, w, h, self.hud.screen_w, self.hud.screen_h)
+            px, py = HudModel.place(cfg, w, h, self.hud.screen_w, self.hud.screen_h, self.hud.screens)
             self.win.geometry(f"{w}x{h}+{px}+{py}")
 
     def _round_rect(self, x1, y1, x2, y2, r, fill) -> None:
@@ -287,19 +319,20 @@ class Hud:
         import tkinter as tk
         if IS_WINDOWS:
             try:
-                import ctypes
-                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+                windll.shcore.SetProcessDpiAwareness(2)
             except Exception:
                 pass
         self.root = tk.Tk()
         self.root.withdraw()
         self.screen_w, self.screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        self.screens = display.monitors()
         self.model = HudModel()
         self.windows: dict = {}
         self.fonts: dict = {}
         self.moving = False
         self.inbox: queue.Queue = queue.Queue()
         self._title_at = 0.0
+        self._screens_at = 0.0
         self._title = ""
         threading.Thread(target=self._read, daemon=True).start()
         self.root.after(30, self._poll)
@@ -321,6 +354,16 @@ class Hud:
         self.inbox.put({"op": "quit"})               # the app is gone
 
     def _poll(self) -> None:
+        try:
+            alive = self._commands()
+        except Exception as exc:                     # (it goes into the app's log)
+            print(f"overlay command failed: {exc!r}", file=sys.stderr, flush=True)
+            alive = True
+        if alive:
+            self.root.after(30, self._poll)
+
+    def _commands(self) -> bool:
+        """Every command that has come in. False = the app has ended (or wants us to)."""
         changed = False
         while True:
             try:
@@ -330,7 +373,7 @@ class Hud:
             op = cmd.get("op")
             if op == "quit":
                 self.root.destroy()
-                return
+                return False
             if op == "ping":                         # "are you there?" (the .exe check and the self-test)
                 self.emit({"ev": "pong"})
                 continue
@@ -343,7 +386,10 @@ class Hud:
                 self.windows.clear()
                 self._sync_windows()
             elif op == "flash":
-                self.flash(str(cmd.get("text", "")), int(cmd.get("ms", 3000)))
+                self.flash(str(cmd.get("text", "")), _number(cmd.get("ms"), 3000, 300, 60_000))
+            elif op == "box":
+                self.box(cmd.get("rect"), str(cmd.get("text", "")), bool(cmd.get("good", True)),
+                         _number(cmd.get("ms"), 2200, 300, 60_000))
             else:
                 self.model.apply(cmd)
                 if op == "config":
@@ -351,7 +397,7 @@ class Hud:
             changed = True
         if changed:
             self._draw()
-        self.root.after(30, self._poll)
+        return True
 
     def _sync_windows(self) -> None:
         wanted = {o["id"]: o for o in self.model.overlays}
@@ -372,6 +418,10 @@ class Hud:
         if now - self._title_at > 0.3:                  # "only when this window is in front"
             self._title_at = now
             self._title = _foreground_title().lower()
+            if now - self._screens_at > 5:              # a screen was plugged in or out
+                self._screens_at = now
+                self.screens = display.monitors()
+                self.screen_w, self.screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         for oid, win in self.windows.items():
             want = str(win.cfg.get("window") or "").strip().lower()
             win.show(self.moving or not want or not IS_WINDOWS or want in self._title)
@@ -379,7 +429,10 @@ class Hud:
                 win.render(self.model.lines(win.cfg))
 
     def _tick(self) -> None:
-        self._draw()
+        try:
+            self._draw()
+        except Exception as exc:
+            print(f"overlay drawing failed: {exc!r}", file=sys.stderr, flush=True)
         self.root.after(33 if self.model.live() else 250, self._tick)
 
     def flash(self, text: str, ms: int) -> None:
@@ -392,14 +445,54 @@ class Hud:
             win.attributes("-alpha", 0.94)
         except Exception:
             pass
-        fo = tkfont.Font(family="Segoe UI", size=28, weight="bold")
-        w, h = fo.measure(text) + 80, fo.metrics("linespace") + 48
+        fo = tkfont.Font(family="Segoe UI", size=28 if len(text) < 60 else 20, weight="bold")
         win.configure(bg="#0F766E")
-        tk.Label(win, text=text, font=fo, fg="white", bg="#0F766E").pack(expand=True, fill="both")
+        label = tk.Label(win, text=text, font=fo, fg="white", bg="#0F766E", justify="center",
+                         wraplength=int(self.screen_w * 0.7))         # (a long text: several lines)
+        label.pack(expand=True, fill="both")
+        win.update_idletasks()
+        w, h = label.winfo_reqwidth() + 80, label.winfo_reqheight() + 48
         win.geometry(f"{w}x{h}+{(self.screen_w - w) // 2}+{self.screen_h // 4}")
         win.update_idletasks()
         _set_click_through(win, True)
         win.after(max(500, ms), win.destroy)
+
+    def box(self, rect, text: str, good: bool, ms: int) -> None:
+        """A frame around a spot of the screen (the Detector's Test button: "this is what I see")."""
+        import tkinter as tk
+        from tkinter import font as tkfont
+        if not (isinstance(rect, (list, tuple)) and len(rect) == 4):
+            return
+        x, y, w, h = (_number(v, 0, -20_000, 20_000) for v in rect)
+        color, line, gap = ("#2DD4BF" if good else "#F59E0B"), 4, 3
+        fo = tkfont.Font(family="Segoe UI", size=12, weight="bold")
+        tw, th = (fo.measure(text) + 20, fo.metrics("linespace") + 10) if text else (0, 0)
+        fw, fh = max(w, 6) + 2 * (line + gap), max(h, 6) + 2 * (line + gap)
+        W, H = max(fw, tw), fh + (th + 4 if text else 0)
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        if IS_WINDOWS:
+            win.attributes("-transparentcolor", KEY)
+        c = tk.Canvas(win, width=W, height=H, highlightthickness=0, bd=0, bg=KEY)
+        c.pack()
+        left = x - line - gap
+        shift = min(0, self._right_edge(left, y) - (left + W)) if W > fw else 0   # the text stays on the screen
+        shift = max(shift, -(W - fw))
+        c.create_rectangle(-shift + line // 2, line // 2, -shift + fw - line // 2, fh - line // 2, outline=color, width=line)
+        if text:
+            c.create_rectangle(0, fh + 4, tw, fh + 4 + th, fill="#111827", outline="")
+            c.create_text(10, fh + 4 + th // 2, text=text, font=fo, fill="#FFFFFF", anchor="w")
+        win.geometry(f"{W}x{H}+{left + shift}+{y - line - gap}")
+        win.update_idletasks()
+        _set_click_through(win, True)
+        win.after(max(300, ms), win.destroy)
+
+    def _right_edge(self, x: int, y: int) -> int:
+        for s in self.screens:
+            if s["left"] <= x < s["right"] and s["top"] <= y < s["bottom"]:
+                return s["right"]
+        return self.screen_w
 
     def run(self) -> None:
         self.root.mainloop()

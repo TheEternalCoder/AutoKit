@@ -10,7 +10,9 @@ import threading
 import time
 
 from core import paths
+from core.activity import Activity
 from core.engines.detector import ACTIONS, RuleError
+from core.winapi import windll
 
 IS_WINDOWS = sys.platform == "win32"
 NEEDS_LIBS = "Watching the screen needs: pip install opencv-python numpy mss"
@@ -23,34 +25,55 @@ class _Nothing:
         pass
 
 
+class _KeyWatch:
+    """One detector that waits for a key: it counts the presses until the detector looks.
+    (Two detectors with the same key each have their own.)"""
+    def __init__(self, combo: str):
+        self.combo, self.presses = combo, 0
+
+
 class DetectorEnv:
     def __init__(self, ctl, stop_event, checking: bool = False):
         self.ctl = ctl
         self.stop = stop_event
         self.checking = checking         # only checking the rules before the start: open nothing
         self._grabber = None
-        self._keys_wanted: set = set()
-        self._keys_seen: set = set()
+        self._watches: list = []           # _KeyWatch of every detector that waits for a key
         self._key_lock = threading.Lock()
+        self._hands = threading.Lock()     # one detector at a time types or clicks (see run_actions)
+        self._activity = Activity(getattr(ctl, "hotkeys", None))
+        self._front = (-1e9, "")           # (when it was read, the title of the window in front)
         self._app_queues: list = []
         self._cpu_last = None
         self._online = (-1e9, True)        # (when it was checked, online?) - see online()
         self._net_busy = False
         self._desk = None
-        self.all_rules: list = []
+        self.fired: dict = {}              # detector name (small letters) -> how often it fired
+        self._listening = False
 
     # -- start / end ---------------------------------------------------------------------------
-    def started(self, rules) -> None:
-        self.all_rules = list(rules)      # (how often each one fired: DetectorFired in a macro)
-        if self._keys_wanted:
-            self.ctl.hotkeys.set_observer(self._on_combo)
+    def rules_changed(self, rules) -> None:
+        """The detectors that watch now (at the start, and after each change)."""
+        want = bool(self._watches) and not self.checking
+        if want != self._listening:
+            self._listening = want
+            if want:
+                self.ctl.hotkeys.add_observer(self._on_combo)
+            else:
+                self.ctl.hotkeys.remove_observer(self._on_combo)
+
+    def count(self, name: str) -> None:
+        key = name.strip().lower()
+        self.fired[key] = self.fired.get(key, 0) + 1
+
+    def new_io(self, _io):
+        """Each detector's actions have their own keys and buttons (they run at the same time)."""
+        return self.ctl.inputs.session()
 
     def finished(self) -> None:
-        if self._keys_wanted:
-            hk = self.ctl.hotkeys
-            now = getattr(hk, "_observer", getattr(hk, "observer", None))
-            if now is None or now == self._on_combo:     # not one a newer run has set
-                hk.set_observer(None)
+        if self._listening:
+            self._listening = False
+            self.ctl.hotkeys.remove_observer(self._on_combo)
         if self._grabber is not None:
             try:
                 self._grabber.__exit__(None, None, None)
@@ -110,6 +133,17 @@ class DetectorEnv:
             return None
 
     @staticmethod
+    def closest_color(shot, rgb):
+        """(x, y, (r, g, b), how far off) of the pixel that looks most like this color."""
+        import cv2
+        import numpy as np
+        want = np.array([[[rgb[2], rgb[1], rgb[0]]]], np.uint8)
+        off = cv2.absdiff(shot, np.broadcast_to(want, shot.shape).copy()).max(axis=2)
+        y, x = divmod(int(off.argmin()), off.shape[1])
+        b, g, r = (int(v) for v in shot[y, x][:3])
+        return x, y, (r, g, b), int(off[y, x])
+
+    @staticmethod
     def small_grey(shot):
         import cv2
         h, w = shot.shape[:2]
@@ -164,37 +198,45 @@ class DetectorEnv:
     def active_title(self) -> str:
         return self._desktop().active_title() or ""
 
-    def idle_seconds(self) -> float:
-        if not IS_WINDOWS:
-            return 0.0
-        import ctypes
+    def in_front(self, text: str) -> bool:
+        """Is this window in front? (Asked before every check: Windows is asked 10 times a second at most.)"""
+        now = time.monotonic()
+        if now - self._front[0] > 0.1:
+            self._front = (now, self.active_title().lower())
+        return text.lower() in self._front[1]
 
-        class LASTINPUTINFO(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
-        info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
-        ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info))
-        now = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
-        return ((now - info.dwTime) & 0xFFFFFFFF) / 1000.0
+    def idle_seconds(self, count_own: bool = True) -> float:
+        """Seconds since the last input. count_own=False: since YOUR last one (AutoKit's own
+        clicks and keys do not count)."""
+        return self._activity.idle_for_windows() if count_own else self._activity.idle()
 
-    def watch_key(self, combo, rule) -> str:
+    def watch_key(self, combo, rule) -> _KeyWatch:
         from core.hotkeys import normalize_combo
         c = normalize_combo(str(combo))
         if not c:
             raise RuleError(f'"{rule}": choose the key.')
-        self._keys_wanted.add(c)
-        return c
+        watch = _KeyWatch(c)
+        with self._key_lock:
+            self._watches = self._watches + [watch]
+        return watch
+
+    def unwatch_key(self, watch) -> None:
+        with self._key_lock:
+            self._watches = [w for w in self._watches if w is not watch]
 
     def _on_combo(self, combo) -> None:          # the keyboard hook's thread
-        if combo in self._keys_wanted:
+        hits = [w for w in self._watches if w.combo == combo]
+        if not hits and combo.startswith("shift+"):      # E while you run in a game (with Shift held)
+            hits = [w for w in self._watches if w.combo == combo[6:]]
+        if hits:
             with self._key_lock:
-                self._keys_seen.add(combo)
+                for w in hits:
+                    w.presses += 1
 
-    def key_pressed(self, combo) -> bool:
+    def key_pressed(self, watch) -> bool:
         with self._key_lock:
-            if combo in self._keys_seen:
-                self._keys_seen.discard(combo)
-                return True
-        return False
+            pressed, watch.presses = watch.presses > 0, 0
+        return pressed
 
     @staticmethod
     def process_names() -> set:
@@ -208,7 +250,7 @@ class DetectorEnv:
                         ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD),
                         ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
                         ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
-        k = ctypes.windll.kernel32
+        k = windll.kernel32
         k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
         snap = k.CreateToolhelp32Snapshot(0x2, 0)
         names = set()
@@ -229,8 +271,7 @@ class DetectorEnv:
     def clipboard_seq() -> int:
         if not IS_WINDOWS:
             return 0
-        import ctypes
-        return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+        return int(windll.user32.GetClipboardSequenceNumber())
 
     def clipboard_text(self) -> str:
         try:
@@ -247,17 +288,25 @@ class DetectorEnv:
             threading.Thread(target=self._check_online, name="detector-net", daemon=True).start()
         return value
 
+    def online_known(self):
+        """The last answer, or None when it is too old (a new check is on its way)."""
+        self.online()
+        checked, value = self._online
+        return value if time.monotonic() - checked <= 4 else None
+
     def _check_online(self) -> None:
-        value = False
+        self._online = (time.monotonic(), self.online_now())
+        self._net_busy = False
+
+    @staticmethod
+    def online_now() -> bool:
         for host in ("1.1.1.1", "8.8.8.8", "9.9.9.9"):
             try:
                 socket.create_connection((host, 53), timeout=2).close()
-                value = True
-                break
+                return True
             except OSError:
                 continue
-        self._online = (time.monotonic(), value)
-        self._net_busy = False
+        return False
 
     def cpu_percent(self) -> float:
         if not IS_WINDOWS:
@@ -265,7 +314,7 @@ class DetectorEnv:
         import ctypes
         from ctypes import wintypes
         idle, kern, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-        ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user))
+        windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user))
         val = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime  # noqa: E731
         now = (val(idle), val(kern), val(user))
         last, self._cpu_last = self._cpu_last, now
@@ -285,7 +334,7 @@ class DetectorEnv:
             _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte), ("BatteryLifePercent", ctypes.c_ubyte),
                         ("SystemStatusFlag", ctypes.c_ubyte), ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
         s = SPS()
-        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)) or s.BatteryFlag == 128 or s.BatteryLifePercent == 255:
+        if not windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)) or s.BatteryFlag == 128 or s.BatteryLifePercent == 255:
             return None                          # no battery
         return int(s.BatteryLifePercent), s.ACLineStatus == 1
 
@@ -294,6 +343,9 @@ class DetectorEnv:
         q: list = []
         self._app_queues.append(q)
         return q
+
+    def drop_app_events(self, q) -> None:
+        self._app_queues = [x for x in self._app_queues if x is not q]
 
     def app_event(self, kind: str, tool=None) -> None:      # any thread
         for q in self._app_queues:
@@ -321,27 +373,36 @@ class DetectorEnv:
                       if p.level == "error"]
             if errors:
                 raise RuleError(f'"{rule}": the macro code, line {errors[0].line}: {errors[0].text}')
+        elif kind == "discord" and not self.ctl.discord_link():
+            raise RuleError(f'"{rule}": Send a Discord message: put in the Discord link first.')
 
     def _app(self, fn, *args) -> None:
         self.ctl.loop.call(fn, *args)
 
     def run_actions(self, rule, io, stop, report):
-        spot = rule.trigger.spot
+        """The actions of one detector, on its own thread. Other detectors may be at work at
+        the same time, so a click (move + click) and a text are never cut in two: `_hands`."""
+        spot, detail = rule.trigger.spot, rule.trigger.detail or ""
+        fill = lambda text: str(text or "{rule}").replace("{rule}", rule.name).replace("{detail}", detail)  # noqa: E731
         for a in rule.actions:
             if stop.is_set():
                 return None
             kind = a.get("type")
             try:
                 if kind == "notify":
-                    text = str(a.get("text") or "{rule}").replace("{rule}", rule.name)
-                    text = text.replace("{detail}", rule.trigger.detail or "")
-                    self._app(self._notify, text, a.get("sound", "Chime"), a.get("flash", "yes") == "yes")
+                    self._app(self._notify, fill(a.get("text")), a.get("sound", "Chime"), a.get("flash", "yes") == "yes")
                 elif kind == "tool":
                     self._app(self._tool, a.get("tool"), a.get("do", "Start"))
                 elif kind == "key":
-                    io.press_combo(str(a["key"]), max(0, float(a.get("hold", 30) or 0)) / 1000.0, stop)
+                    hold = max(0, float(a.get("hold", 30) or 0)) / 1000.0
+                    if hold > 0.2:                          # a long hold: the others go on meanwhile
+                        io.press_combo(str(a["key"]), hold, stop)
+                    else:
+                        with self._hands:
+                            io.press_combo(str(a["key"]), hold, stop)
                 elif kind == "type":
-                    io.type_text(str(a.get("text") or ""), None, stop)
+                    with self._hands:
+                        io.type_text(str(a.get("text") or ""), None, stop)
                 elif kind == "click":
                     where = a.get("where", "where it was found")
                     target = spot if where == "where it was found" else (
@@ -349,12 +410,14 @@ class DetectorEnv:
                     if where == "where it was found" and spot is None:
                         report.log(0, f"           {rule.name}: nothing was found to click on")
                         continue
-                    if target is not None:
-                        if a.get("move") == "smooth":
-                            self._glide(io, target, stop)
-                        else:
-                            io.move_to(*target)
-                    io.click(a.get("button", "left"), 0.0, stop)
+                    with self._hands:
+                        if target is not None:
+                            if a.get("move") == "smooth":
+                                self._glide(io, target, stop)
+                            else:
+                                io.move_to(*target)
+                        if not stop.is_set() and io.click(a.get("button", "left"), 0.0, stop) is False:
+                            report.log(0, f"           {rule.name}: no click (the mouse was over AutoKit)")
                 elif kind == "macro":
                     self._macro(str(a.get("code") or ""), io, stop, report, rule.name)
                 elif kind == "stopwatch":
@@ -363,6 +426,8 @@ class DetectorEnv:
                     self._app(self._timer, a.get("do", "start"))
                 elif kind == "screenshot":
                     self._screenshot(report, rule.name)
+                elif kind == "discord":
+                    self._discord(fill(a.get("text")), a.get("shot", "the screen"), report, rule.name)
                 elif kind == "wait":
                     from core import clock
                     if clock.wait_or_stop(stop, max(1, float(a.get("ms", 500) or 500)) / 1000.0):
@@ -433,9 +498,27 @@ class DetectorEnv:
 
             def __getattr__(self_, n):
                 return lambda *a, **k: None
+        from core import clock
         from .macrolink import MacroLink
-        run_macro({"source": code, "repeat": "once", "screen": self.ctl.screen,
-                   "images": self.ctl.library.paths_by_key(), "app": MacroLink(self.ctl)}, stop, io, Rep())
+        cfg = {"source": code, "repeat": "once", "screen": self.ctl.screen,
+               "images": self.ctl.library.paths_by_key(), "app": MacroLink(self.ctl)}
+        if self.ctl.picture_grabber is not None:              # tests: a fake screen
+            cfg["screen_io"] = self.ctl.picture_grabber()
+        run_macro(cfg, clock.LinkedStop(stop), io, Rep())     # (its own flag: a `stop` line ends only this macro)
+
+    def _discord(self, text, shot, report, name) -> None:
+        from core import discord
+        picture = None
+        if shot in ("the screen", "the window in front"):
+            try:
+                picture = screen_picture(shot == "the window in front")
+            except Exception as exc:
+                report.log(0, f"           {name}: the picture for Discord could not be made ({type(exc).__name__})")
+        try:
+            (getattr(self.ctl, "discord_send", None) or discord.send)(self.ctl.discord_link(), text, picture)
+            report.log(0, f"           {name}: sent to Discord")
+        except discord.DiscordError as exc:
+            report.log(0, f"           {name}: {exc}")
 
     def _screenshot(self, report, name) -> None:
         from core.vision import new_mss, save_png
@@ -444,3 +527,25 @@ class DetectorEnv:
         with new_mss() as m:
             save_png(m.grab(m.monitors[0]), path)
         report.log(0, f"           {name}: saved {path.name}")
+
+
+def screen_picture(front: bool = False) -> tuple:
+    """(file name, kind, JPEG bytes) of the whole screen or of the window in front."""
+    import cv2
+    import numpy as np
+    from core import vision
+    with vision.ScreenGrabber() as g:
+        box = g.screen_box()
+        if front:
+            from core.winutil import front_window_box
+            win = front_window_box()
+            if win is not None:
+                left, top = max(win[0], box["left"]), max(win[1], box["top"])
+                right, bottom = min(win[2], box["left"] + box["width"]), min(win[3], box["top"] + box["height"])
+                if right - left > 20 and bottom - top > 20:
+                    box = {"left": left, "top": top, "width": right - left, "height": bottom - top}
+        shot = np.ascontiguousarray(g.grab(box))
+    ok, data = cv2.imencode(".jpg", shot, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        raise ValueError("no picture")
+    return "screen.jpg", "image/jpeg", data.tobytes()

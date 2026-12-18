@@ -31,6 +31,8 @@ def load_template(path):
         img = None
     if img is None:
         raise ValueError("Could not read that image file.")
+    if img.dtype != np.uint8:        # 16 bits per color (some screenshot tools)
+        img = (img // 257).astype(np.uint8) if img.dtype == np.uint16 else np.clip(img * 255.0, 0, 255).astype(np.uint8)
     alpha = None
     if img.ndim == 2:
         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)

@@ -40,6 +40,17 @@ class _ScreenEnd:
 SCREEN_END = _ScreenEnd()
 
 
+class _ScreenStart:
+    """The default of `from` in the searches: the top left corner of the screen. That is 0x0
+    on the main screen; with a second screen on its left it can start at -1920x0."""
+
+    def __str__(self) -> str:
+        return "0x0"
+
+
+SCREEN_START = _ScreenStart()
+
+
 class _ScreenCenter:
     """The default crosshair of MoveUntilTouch: the middle of the main screen."""
     def __str__(self) -> str:
@@ -118,6 +129,8 @@ def default_text(value) -> str:
     """For the reference: what a default means, in words."""
     if value is SCREEN_END:
         return "the bottom-right corner of the main screen"
+    if value is SCREEN_START:
+        return "0x0, the top-left corner of the main screen"
     if value is SCREEN_CENTER:
         return "the middle of the main screen (where a game's crosshair is)"
     if value is KEY_HOLD:
@@ -360,22 +373,22 @@ _COMMANDS = [
             "Makes a color from red, green and blue (0 to 255). Same as #FF8800.", "C = RGB(255, 136, 0)",
             lambda rt, a: Color(a["r"], a["g"], a["b"]), "Values", returns="color"),
     # the screen (Stage 6) ---------------------------------------------------------------
-    Command("SearchForImage", [P("image", "image"), P("from", "position", Position(0, 0)), P("to", "position", SCREEN_END),
+    Command("SearchForImage", [P("image", "image"), P("from", "position", SCREEN_START), P("to", "position", SCREEN_END),
                                P("accuracy", "number", 85)],
             "Look for a picture from the Image Library on the screen (or between from and to). Gives back where "
             "its middle is (a found spot), or false if it is not there. accuracy: 1 to 100, higher = stricter.",
             'Found = SearchForImage("Play button")', scr.search_for_image, "Screen", returns="spot", waits=True),
-    Command("WaitForImage", [P("image", "image"), P("timeout", "time", 0), P("from", "position", Position(0, 0)),
+    Command("WaitForImage", [P("image", "image"), P("timeout", "time", 0), P("from", "position", SCREEN_START),
                              P("to", "position", SCREEN_END), P("accuracy", "number", 85)],
             "Wait until a picture appears on the screen. Gives back where it is, or false if the timeout (ms) "
             "passed first. Timeout 0 = wait as long as it takes.",
             'Found = WaitForImage("Play button", 5000)', scr.wait_for_image, "Screen", returns="spot", waits=True),
-    Command("SearchForColor", [P("color", "color"), P("from", "position", Position(0, 0)), P("to", "position", SCREEN_END),
+    Command("SearchForColor", [P("color", "color"), P("from", "position", SCREEN_START), P("to", "position", SCREEN_END),
                                P("tolerance", "number", 10)],
             "Look for a color on the screen (or between from and to). Gives back the middle of the biggest "
             "group of pixels with that color, or false. tolerance: 0 = exactly this color.",
             "Found = SearchForColor(#FF8800, 0x0, 960x540)", scr.search_for_color, "Screen", returns="spot", waits=True),
-    Command("WaitForColor", [P("color", "color"), P("timeout", "time", 0), P("from", "position", Position(0, 0)),
+    Command("WaitForColor", [P("color", "color"), P("timeout", "time", 0), P("from", "position", SCREEN_START),
                              P("to", "position", SCREEN_END), P("tolerance", "number", 10)],
             "Wait until a color appears on the screen. Gives back where, or false if the timeout (ms) passed.",
             "Found = WaitForColor(#FF8800, 3000)", scr.wait_for_color, "Screen", returns="spot", waits=True),
@@ -424,7 +437,7 @@ _COMMANDS = [
 ]
 
 from . import appcmds as _appcmds  # noqa: E402  (Stage 11: the Timing and Detector pages)
-_COMMANDS += _appcmds.commands(Command, P, SCREEN_END)
+_COMMANDS += _appcmds.commands(Command, P, SCREEN_END, SCREEN_START)
 
 COMMANDS = {c.name.lower(): c for c in _COMMANDS}
 

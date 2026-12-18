@@ -76,17 +76,30 @@ class _Checker:
                 self._collect(inner)
 
     def _infer(self) -> None:
-        """Work out what kind of value each variable holds (number, text, position...)."""
-        for _ in range(4):  # a few rounds: B = A + 1 needs A first
+        """Work out what kind of value each variable holds (number, text, position...).
+
+        Only when every line that sets it gives that same kind. As soon as one of them could
+        be anything (a function of the macro, a value of one), the variable can be anything.
+        Each variable starts as "not looked at yet" (_NOT_YET), so Count = Count + 1 says
+        nothing about Count by itself: the other line (Count = 0) decides."""
+        kinds = {name: _NOT_YET for name in self.exprs}
+        values = {n for f in self.functions.values() for n, _ in f.params}     # a function's own names
+        for name in values:
+            kinds[name] = None
+        for _ in range(2 * len(kinds) + 2):       # (each one can change twice at most)
             changed = False
             for name, exprs in self.exprs.items():
-                kinds = {_quiet_kind(e, self.var_kinds) for e in exprs} - {None}
-                kind = kinds.pop() if len(kinds) == 1 else None  # Count = Count + 1 keeps "number"
-                if kind and self.var_kinds.get(name) != kind:
-                    self.var_kinds[name] = kind
+                if name in values:
+                    continue
+                kind = kinds[name]
+                for e in exprs:
+                    kind = _join(kind, _quiet_kind(e, kinds))
+                if kind != kinds[name]:
+                    kinds[name] = kind
                     changed = True
             if not changed:
                 break
+        self.var_kinds = {n: k for n, k in kinds.items() if k not in (None, _NOT_YET)}
 
     # -- statements -----------------------------------------------------------------------
     def block(self, body, in_loop: bool) -> None:
@@ -495,8 +508,18 @@ def _kind(value):
     return None
 
 
+_NOT_YET = "?"        # _infer: no line has said anything about this variable yet
+
+
+def _join(a, b):
+    """The kind of a variable that gets an `a` in one line and a `b` in another (None = anything)."""
+    if a == _NOT_YET:
+        return b
+    return a if b in (a, _NOT_YET) else None
+
+
 def _quiet_kind(e, var_kinds):
-    """The kind of value of an expression, without reporting anything (None = unknown)."""
+    """The kind of value of an expression, without reporting anything (None = it can be anything)."""
     if isinstance(e, Const):
         return _kind(e.value)
     if isinstance(e, Var):
@@ -523,6 +546,9 @@ def _quiet_kind(e, var_kinds):
             return "text"
         if e.op in ("*", "/", "%"):
             return "number"
+        a, b = ("position" if k == "spot" else k for k in (a, b))       # Found + 20x0 is a position
+        if _NOT_YET in (a, b):
+            return _NOT_YET if None not in (a, b) else None
         return a if a == b else None
     return None
 

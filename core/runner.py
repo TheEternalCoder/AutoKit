@@ -72,10 +72,16 @@ class Reporter:
         self.bus.post("tool_log", self.tool_id, self.run_id, batch, dropped)
 
     def pump(self, force: bool = False) -> None:
-        """Send waiting log lines (called before the macro waits, so none are held back)."""
-        if self._log and (force or clock.perf() - self._log_last >= self.LOG_GAP):
-            self._log_last = clock.perf()
+        """Send waiting log lines and the newest status (called before the macro waits, so
+        none are held back)."""
+        now = clock.perf()
+        if self._log and (force or now - self._log_last >= self.LOG_GAP):
+            self._log_last = now
             self._send_log()
+        if self._dirty and now - self._last >= self.min_gap:
+            self._last = now
+            self._dirty = False
+            self.bus.post("tool_progress", self.tool_id, self.run_id, dict(self._data))
 
     def notify(self, text: str) -> None:
         self.bus.post("tool_notice", self.tool_id, self.run_id, text)

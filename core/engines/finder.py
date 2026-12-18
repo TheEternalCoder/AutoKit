@@ -39,17 +39,29 @@ def teleport(io, x, y, relocate):
 
 def glide(io, x, y, relocate, speed, stop):
     """Move the mouse with REAL (relative) mouse movements at `speed` pixels per
-    second, re-checking a moving target on the way. Returns (x, y, reached)."""
+    second, re-checking a moving target on the way. Returns (x, y, reached).
+
+    Windows makes real movements bigger or smaller (its mouse speed, "enhance pointer
+    precision": 0.6x to 2.25x on a real computer). So the first move is small, and after
+    every move this measures how far the mouse really went and asks for less (or more) the
+    next time. Without that it jumped over the target again and again."""
     cx, cy = io.position()
     started = clock.perf()
     last = started - 0.01
     timeout = min(6.0, 0.6 + 2.5 * math.hypot(x - cx, y - cy) / speed)
     near = 0
+    factor, measured = 1.0, False         # screen pixels per pixel that was asked for
+    asked = None                          # the last move: (mx, my)
     while not stop.is_set():
         now = clock.perf()
         if now - started > timeout:
             break
-        cx, cy = io.position()            # where the cursor REALLY is (Windows may scale moves)
+        px, py = cx, cy
+        cx, cy = io.position()            # where the cursor REALLY is
+        seen = _factor(asked, cx - px, cy - py) if asked is not None else None
+        if seen is not None:
+            factor = factor * 0.4 + seen * 0.6 if measured else seen
+            measured = True
         pos = relocate(x, y) if relocate else None   # the target may have moved
         x, y = pos[:2] if pos else (x, y)
         dx, dy = x - cx, y - cy
@@ -60,10 +72,32 @@ def glide(io, x, y, relocate, speed, stop):
         if near >= NEAR_ITERS:
             return x, y, True             # keeping up with a moving target: click now
         step = min(dist, MAX_STEP_PX, max(1.0, speed * min(now - last, 0.05)))
+        if not measured:
+            step = min(step, FIRST_STEP_PX)
         last = now
-        io.move_by(round(dx / dist * step), round(dy / dist * step), raw=True)
+        # a faster move is scaled more ("enhance pointer precision"): never aim past the target
+        ask = min(step / factor, dist / (factor * 1.3)) if dist > 8 else min(step, dist / factor)
+        mx, my = round(dx / dist * ask), round(dy / dist * ask)
+        if mx == 0 and my == 0:           # never stall on a rounding error
+            if abs(dx) >= abs(dy):
+                mx = 1 if dx > 0 else -1
+            else:
+                my = 1 if dy > 0 else -1
+        asked = (mx, my)
+        io.move_by(mx, my, raw=True)
         clock.wait_or_stop(stop, 0.004)
     return x, y, False
+
+
+def _factor(asked, dx, dy):
+    """How many pixels it really moved per pixel asked for, along the way asked for. None
+    when that says nothing (a tiny move, or the edge of the screen stopped it)."""
+    mx, my = asked
+    size = math.hypot(mx, my)
+    if size < 2:
+        return None
+    moved = (dx * mx + dy * my) / size
+    return min(12.0, max(0.1, moved / size)) if moved > 0.5 else None
 
 
 FIRST_STEP_PX = 12   # a small, careful first move, to measure how fast the mouse really is
@@ -89,7 +123,7 @@ def move_until_touch(io, target, relocate, stop, mv, center, report=None):
     factor = 1.0        # screen pixels the picture moves per pixel of mouse movement asked
     measured = False
     lost = 0
-    last = None         # (pixels asked for, distance before that move)
+    last = None         # (the move asked for, where the target was before it: mx, my, dx, dy)
     reach = 0.0         # how far the picture may have moved since we last saw the target
     while not stop.is_set() and clock.perf() < deadline:
         if relocate:
@@ -116,10 +150,10 @@ def move_until_touch(io, target, relocate, stop, mv, center, report=None):
         dx, dy = x - rx, y - ry
         dist = math.hypot(dx, dy)
         if last is not None:
-            asked, before = last
-            moved = before - dist
-            if asked >= 2 and moved > 0.5:          # ignore noise and a target that ran away
-                seen = min(8.0, max(0.1, moved / asked))
+            # the picture moves against the mouse. Measured along the move, so it also says
+            # how much too far it went when it jumped over the target (a fast game camera).
+            seen = _factor(last[:2], last[2] - dx, last[3] - dy)
+            if seen is not None:
                 factor = seen if not measured else factor * 0.6 + seen * 0.4
                 measured = True
         if dist <= mv["touch"] or (abs(dx) <= w / 2 and abs(dy) <= h / 2):
@@ -136,7 +170,7 @@ def move_until_touch(io, target, relocate, stop, mv, center, report=None):
                 mx = 1 if dx > 0 else -1
             else:
                 my = 1 if dy > 0 else -1
-        last = (math.hypot(mx, my), dist)
+        last = (mx, my, dx, dy)
         reach = math.hypot(mx, my) * max(1.0, factor)
         io.move_by(mx, my, raw=True)
         clock.wait_or_stop(stop, 0.004)
@@ -203,7 +237,7 @@ class _Run:
         cfg, io, stop = self.cfg, self.io, self.stop
         hold = cfg["click_hold"]
         hint = {"pixels": "try a bigger step, a higher gain or a longer timeout",
-                "smooth": "try a higher speed, or Teleport", "teleport": ""}[cfg["move"]["mode"]]
+                "smooth": "try another speed, or Teleport", "teleport": ""}[cfg["move"]["mode"]]
         for kind, p in cfg["actions"]:
             if stop.is_set():
                 return

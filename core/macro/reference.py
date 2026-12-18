@@ -101,7 +101,7 @@ def command_data(c) -> dict:
         "name": c.name, "group": c.group, "usage": c.usage(), "help": c.help, "example": c.example,
         "insert": f"{c.name}(|{inside})" if inside else f"{c.name}(|)",
         "returns": c.returns, "variadic": c.variadic, "flags": list(c.flags),
-        "params": [{"name": p.name, "text": KIND_TEXT.get(p.kind, p.kind) + ("" if p.required else f" (default {default_text(p.default)})"),
+        "params": [{"name": p.name, "kind": p.kind, "text": KIND_TEXT.get(p.kind, p.kind) + ("" if p.required else f" (default {default_text(p.default)})"),
                     "default": None if p.required else _show_default(p.default)} for p in c.params],
     }
 
@@ -126,7 +126,7 @@ def reference_text(version: str = "") -> str:
     if version:
         w(f"App version: {version}")
     w("")
-    w("This file lists everything a AutoKit macro can do. It is written to be read by")
+    w("This file lists everything an AutoKit macro can do. It is written to be read by")
     w("people and by AI assistants: give it to an AI together with what you want the macro to")
     w("do, and ask it to write the macro code. Paste the code into the Macro page (sidebar ->")
     w("Macro). The editor checks it while you type.")

@@ -383,11 +383,16 @@ REGISTRY = KeyRegistry()
 
 # ============================================================================ text -> keys
 def split_combo(combo: str) -> list:
-    """'Ctrl + Shift + S' -> ['Ctrl', 'Shift', 'S'] (a lone '+' is not a key: use Num +)."""
+    """'Ctrl + Shift + S' -> ['Ctrl', 'Shift', 'S'], '+' -> ['+'], 'Ctrl++' -> ['Ctrl', '+']."""
     text = str(combo or "")
     if text == " ":
         return [" "]
-    return [p.strip() for p in text.split("+") if p.strip()]
+    text = re.sub(r"(?i)\bnum(pad)?\s*\+\s*$", "num_add", text)       # "Num +" is one key
+    parts = [p.strip() for p in text.split("+") if p.strip()]
+    tight = text.replace(" ", "")
+    if tight == "+" or tight.endswith("++"):          # the "+" key itself (Shift and = on many keyboards)
+        parts.append("+")
+    return parts
 
 
 def _raw_key(n: str):
@@ -520,7 +525,9 @@ if IS_WINDOWS:
     import ctypes
     from ctypes import wintypes
 
-    _u32 = ctypes.windll.user32
+    from .winapi import windll
+
+    _u32 = windll.user32                    # (never ctypes.windll: see winapi.py)
     _u32.MapVirtualKeyW.argtypes = [ctypes.c_uint, ctypes.c_uint]
     _u32.MapVirtualKeyW.restype = ctypes.c_uint
     _u32.VkKeyScanW.argtypes = [wintypes.WCHAR]
@@ -565,6 +572,25 @@ if IS_WINDOWS:
         if r == -1:
             return None
         return r & 0xFF, (r >> 8) & 0xFF
+
+    _u32.ToUnicodeEx.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int,
+                                 ctypes.c_uint, ctypes.c_void_p]
+    _u32.ToUnicodeEx.restype = ctypes.c_int
+
+    def typed_text(name: str, shift: bool = False, altgr: bool = False):
+        """The letter that this key writes right now in the window in front (its keyboard
+        language and Caps Lock count), or None when it writes none (F5, a dead key ...)."""
+        info = REGISTRY.info(name)
+        if info is None or not info.vk or name.startswith("num_"):
+            return None
+        state = (ctypes.c_ubyte * 256)()
+        state[0x10] = 0x80 if shift else 0
+        state[0x11] = state[0x12] = 0x80 if altgr else 0
+        state[0x14] = 1 if caps_lock_on() else 0
+        buf = ctypes.create_unicode_buffer(8)
+        # (4 = do not touch the state of the real keyboard: half-typed accents stay as they are)
+        n = _u32.ToUnicodeEx(info.vk, vk_scan(info.vk)[0], state, buf, 8, 4, typing_layout())
+        return buf.value if n == 1 and buf.value.isprintable() else None
 else:
     def vk_scan(vk: int) -> tuple:
         return 0, False
@@ -580,3 +606,5 @@ else:
 
     def char_keys_in(ch: str, layout):
         return None
+
+    typed_text = None          # (the recorder then goes by the names of the keys)
