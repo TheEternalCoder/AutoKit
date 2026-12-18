@@ -6,7 +6,7 @@ class ImageLibraryPage extends FormPage {
   constructor(t) {
     super(t);
     this.items = [];
-    this.results = {};                       // id -> the last "Find now" result
+    this.results = {};                       // picture file -> the last "Find now" result (the numbers change after a delete)
     // -- adding
     const add = card("Add pictures");
     const capture = el('<button class="btn btn-primary">Take from the screen</button>');
@@ -66,11 +66,6 @@ class ImageLibraryPage extends FormPage {
     }
   }
 
-  usedInMacro(name) {
-    const page = bat.pages.macro;
-    const code = page ? page.editor.value : (bat.data.macro && bat.data.macro.code) || "";
-    return code.toLowerCase().includes(`"${name.toLowerCase()}"`);
-  }
 
   render() {
     const q = this.search.value.trim().toLowerCase();
@@ -87,7 +82,8 @@ class ImageLibraryPage extends FormPage {
     const t = el(`<div class="pic" data-id="${i.id}">
       <div class="pic-img">${i.preview ? `<img alt="" src="${i.preview}">` : '<span class="hint">(too big to show)</span>'}</div>
       <div class="pic-name" title="Click to rename">${esc(i.name)}</div>
-      <div class="hint">#${i.id} · ${i.w} x ${i.h} px${this.usedInMacro(i.name) ? " · used in the macro" : ""}</div>
+      <div class="hint">#${i.id} · ${i.w} x ${i.h} px</div>
+      ${(i.used || []).length ? `<div class="hint pic-used" title="${esc(i.used.join(", "))}">Used in ${esc(i.used.join(", "))}</div>` : ""}
       <div class="pic-result hint"></div>
       <div class="pic-actions"><button class="btn find">Find now</button><button class="btn copy">Copy code</button>
       <button class="icon-btn del" title="Delete">✕</button></div></div>`);
@@ -98,7 +94,7 @@ class ImageLibraryPage extends FormPage {
     };
     t.querySelector(".copy").onclick = () => copy(`SearchForImage(${JSON.stringify(i.name)})`);
     t.querySelector(".del").onclick = () => this.remove(i);
-    const r = this.results[i.id];
+    const r = this.results[i.file];
     if (r) this.showResult(t, r);
     return t;
   }
@@ -130,9 +126,11 @@ class ImageLibraryPage extends FormPage {
   }
 
   async remove(i) {
-    const used = this.usedInMacro(i.name);
-    const text = used ? `Delete "${i.name}"? The macro uses it: it will not find it any more.` : `Delete the picture "${i.name}"?`;
-    if (!await dialog(text, {okText: "Delete", danger: true})) return;
+    this.items = await bat.call("library_list");             // (what uses it now)
+    i = this.items.find(x => x.file === i.file) || i;
+    const used = i.used || [];
+    const text = used.length ? `${used.join(", ").replace(/^t/, "T")} use${used.length === 1 ? "s" : ""} it, and will not find it any more.` : "";
+    if (!await dialog(`Delete the picture "${i.name}"?`, {text, okText: "Delete", danger: true})) return this.render();
     const r = await bat.call("library_delete", i.id);
     if (r.ok) bat.toast(`Deleted "${i.name}".`, "ok");
   }
@@ -146,8 +144,9 @@ class ImageLibraryPage extends FormPage {
 
   handle(m) {
     if (m.t === "library_test") {
-      this.results[m.id] = m;
-      const tile = this.grid.querySelector(`.pic[data-id="${m.id}"]`);
+      this.results[m.file] = m;
+      const it = this.items.find(x => x.file === m.file);
+      const tile = it && this.grid.querySelector(`.pic[data-id="${it.id}"]`);
       if (tile) this.showResult(tile, m);
     } else if (m.t === "captured_image") {
       if (m.message) bat.toast(m.message, "error", 7000);

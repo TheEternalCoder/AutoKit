@@ -1,4 +1,4 @@
-# AutoKit 2.0 - install with:  pip install -r requirements.txt
+# AutoKit V2 - install with:  pip install -r requirements.txt
 pynput>=1.7
 pillow>=10.0
 opencv-python

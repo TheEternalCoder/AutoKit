@@ -25,9 +25,10 @@ function clampText(text, lo, hi, integer) {
   return fmtNum(v);
 }
 
-/* A small number box. opts: lo, hi, integer, width, unit, onChange */
+/* A small number box. opts: lo, hi, integer, width, unit, onChange, empty (the box may stay
+   empty: then the usual value is used, shown in grey) */
 function numField(value, opts = {}) {
-  const {lo = 0, hi = 999999, integer = false, width = 64, unit = "", onChange = null} = opts;
+  const {lo = 0, hi = 999999, integer = false, width = 64, unit = "", onChange = null, empty = false} = opts;
   const wrap = el(`<span class="num"><input class="input" spellcheck="false" style="width:${width}px">${unit ? `<span class="unit">${esc(unit)}</span>` : ""}</span>`);
   const box = wrap.querySelector("input");
   const ok = t => isPartialNumber(t, lo < 0) && !(integer && t.includes("."));
@@ -39,6 +40,7 @@ function numField(value, opts = {}) {
     else { const pos = Math.max(0, box.selectionStart - 1); box.value = last; box.setSelectionRange(pos, pos); }
   });
   const snap = () => {
+    if (empty && !box.value.trim()) { if (box.value) { box.value = last = ""; if (onChange) onChange(); } return; }
     const t = clampText(box.value, lo, hi, integer);
     if (t !== box.value) { box.value = last = t; box.dispatchEvent(new Event("change", {bubbles: true})); if (onChange) onChange(); }
   };
@@ -139,6 +141,71 @@ function field(label, ...controls) {
   return f;
 }
 
+/* Puts `nodes` into `parent`, but touches nothing when they are there already: a box you are
+   typing in keeps the focus. */
+function setChildren(parent, nodes) {
+  const now = parent.children;
+  if (now.length === nodes.length && nodes.every((n, i) => now[i] === n)) return;
+  parent.replaceChildren(...nodes);
+}
+
+/* A small list under a button. items: [{label, hint, value}]; onPick(value). */
+function popMenu(button, items, onPick, {empty = "Nothing to choose from.", title = ""} = {}) {
+  document.querySelectorAll(".pop-menu").forEach(m => m.close());
+  const menu = el('<div class="insert-menu pop-menu" data-nosave="1"></div>');
+  if (title) menu.append(el(`<div class="im-group" style="padding-top:2px">${esc(title)}</div>`));
+  const list = el('<div class="im-list"></div>');
+  if (!items.length) list.append(hintEl(empty));
+  for (const it of items) {
+    const row = el(`<button class="im-row pop-row"><span class="im-name">${esc(it.label)}</span>${it.hint ? `<span class="im-help">${esc(it.hint)}</span>` : ""}</button>`);
+    row.onclick = () => { menu.close(); onPick(it.value); };
+    list.append(row);
+  }
+  menu.append(list);
+  const outside = e => { if (!menu.contains(e.target) && !button.contains(e.target)) menu.close(); };
+  const key = e => {
+    const rows = [...menu.querySelectorAll(".pop-row")], i = rows.indexOf(document.activeElement);
+    if (e.key === "Escape") { menu.close(); button.focus(); }
+    else if (e.key === "ArrowDown") (rows[i + 1] || rows[0] || menu).focus();
+    else if (e.key === "ArrowUp") (rows[i - 1] || rows[rows.length - 1] || menu).focus();
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  };
+  menu.close = () => { menu.remove(); document.removeEventListener("pointerdown", outside, true); window.removeEventListener("resize", menu.close); };
+  document.body.append(menu);
+  const r = button.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
+  const below = innerHeight - r.bottom - 14;
+  menu.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + "px";
+  if (below >= Math.min(h, 260)) { menu.style.top = r.bottom + 6 + "px"; menu.style.maxHeight = below + "px"; }
+  else { const up = Math.min(h, r.top - 14); menu.style.top = r.top - 6 - up + "px"; menu.style.maxHeight = up + "px"; }
+  document.addEventListener("pointerdown", outside, true);
+  window.addEventListener("resize", menu.close);
+  menu.addEventListener("keydown", key);
+  const first = menu.querySelector(".pop-row");
+  if (first) first.focus();
+  return menu;
+}
+
+/* A window, by a part of its title: write it, or choose one of the windows that are open. */
+function windowField(value, onChange, {placeholder = "any window", width = 190} = {}) {
+  const wrap = el(`<span class="inline win-field"><input class="input" maxlength="120" spellcheck="false" style="width:${width}px" placeholder="${esc(placeholder)}">` +
+    '<button class="btn btn-sm" title="Choose one of the windows that are open now">Choose...</button></span>');
+  const box = wrap.querySelector("input"), b = wrap.querySelector("button");
+  box.value = value || "";
+  box.title = "A part of the window's title is enough, like Roblox";
+  box.addEventListener("input", () => onChange && onChange(box.value.trim()));
+  b.onclick = async () => {
+    const list = await bat.call("windows_list").catch(() => []);
+    popMenu(b, (list || []).map(w => ({label: w.title, hint: w.program, value: w.title})), v => {
+      box.value = v;
+      box.dispatchEvent(new Event("input", {bubbles: true}));
+    }, {title: "Windows that are open", empty: "No open windows were found. Open the game first."});
+  };
+  wrap.get = () => box.value.trim();
+  wrap.set = v => { box.value = v || ""; };
+  return wrap;
+}
+
 const hintEl = text => el(`<div class="hint">${esc(text)}</div>`);
 const show = (node, on) => { node.style.display = on ? "" : "none"; };
 
@@ -176,6 +243,36 @@ class StopRules {
       this.mode.set(["Until stopped", "Number of times"].includes(d.mode) ? d.mode : "Until stopped");
     }
     if (this.hasCountdown) this.delay.set(d.delay ?? "0");
+    this.sync();
+  }
+}
+
+/* The AFK mode card of the AutoClicker and AutoPress: for when you leave the computer. */
+class AfkCard {
+  constructor(verb) {
+    this.el = card("AFK mode");
+    this.el.dataset.minw = 260;
+    this.on = switchRow("For when you leave the computer", false, () => this.sync());
+    this.window = windowField("", null, {placeholder: "any window", width: 170});
+    this.awake = switchRow("Keep the computer and the screen awake", true);
+    this.tell = switchRow("Tell me what it did when I come back", true);
+    this.awake.classList.add("small");
+    this.tell.classList.add("small");
+    this.box = el('<div class="stack"></div>');
+    const only = field(`It ${verb} only while this window is in front`, this.window);
+    only.title = "Choose your game. When something else comes to the front (a message, an update), it waits until the game is back.";
+    this.box.append(only, this.awake, this.tell);
+    this.el.append(this.on, this.box);
+    this.sync();
+  }
+  sync() { show(this.box, this.on.get()); }
+  collect() { return {on: this.on.get(), window: this.window.get(), awake: this.awake.get(), tell: this.tell.get()}; }
+  apply(d) {
+    d = d && typeof d === "object" ? d : {};
+    this.on.set(!!d.on);
+    this.window.set(typeof d.window === "string" ? d.window : "");
+    this.awake.set(d.awake !== false);
+    this.tell.set(d.tell !== false);
     this.sync();
   }
 }

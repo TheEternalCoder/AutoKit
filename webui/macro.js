@@ -35,14 +35,25 @@ class MacroPage {
       onChange: () => this.changed(), onSave: () => this.saveNow(true), onCheck: () => this.checkNow(true),
       onCaret: before => this.signature(before), complete: word => this.completions(word)});
     this.foot = el('<div class="code-foot"></div>');
-    const bottom = el(`<div class="code-bottom"><button class="btn btn-sm lang" title="Save the whole macro language as a text file, where you choose: the rules, every command, the examples and the key names. For you, or to give to an AI so it can write macros for you.">⤓ Language .txt</button></div>`);
+    const bottom = el(`<div class="code-bottom"><button class="btn btn-sm ai" title="Copies your code, what is wrong with it, and the whole macro language as one text. Paste it into a chat with an AI and ask your question. (Is there a password in your code? Take it out first.)">Copy for AI</button><button class="btn btn-sm lang" title="Save the whole macro language as a text file, where you choose: the rules, every command, the examples and the key names. For you, or to give to an AI so it can write macros for you.">⤓ Language .txt</button></div>`);
     bottom.prepend(this.foot);
-    code.append(this.editor.el, bottom);
+    this.macros = bat.data.macros;                  // the tabs: several macros (macros.js)
+    this.runId = null;                              // the macro that runs (or ran last)
+    this.tabsEl = el('<div class="macro-tabs" role="tablist"></div>');
+    this.tabsEl.addEventListener("wheel", e => { if (e.deltaY && !e.shiftKey) { this.tabsEl.scrollLeft += e.deltaY; e.preventDefault(); } }, {passive: false});
+    this.blocks = new BlocksView(this);             // the same macro as blocks (blocks.js)
+    this.view = seg(["Code", "Blocks"], "Code", v => this.setView(v, true));
+    this.view.classList.add("macro-view");
+    this.view.title = "The same macro, as code or as blocks to drag";
+    const bar = el('<div class="macro-bar"></div>');
+    bar.append(this.tabsEl, this.view);
+    code.append(bar, this.editor.el, this.blocks.el, bottom);
     this.menu = new InsertMenu(this, this.insertBtn);
     this.examplesBtn = code.querySelector(".examples");
     this.examples = new ExamplesMenu(this, this.examplesBtn);
     this.examplesBtn.onclick = () => this.examples.toggle();
     code.querySelector(".lang").onclick = () => saveLanguageFile();
+    code.querySelector(".ai").onclick = () => this.copyForAI();
     this.buildWords();
     this.signature("");
     this.recording = !!bat.data.recording;
@@ -72,7 +83,7 @@ class MacroPage {
     out.dataset.fill = "1";
     const head = el('<div class="panel-tabs"></div>');
     this.tabs = seg(["Problems", "Variables", "Log"], "Problems", v => this.showTab(v));
-    this.clearBtn = el('<button class="btn" style="margin-left:auto">Clear</button>');
+    this.clearBtn = el('<button class="btn btn-sm" style="margin-left:auto">Clear</button>');
     this.clearBtn.onclick = () => this.logEl.replaceChildren();
     head.append(this.tabs, this.clearBtn);
     this.problemsEl = el('<div class="panel"></div>');
@@ -94,7 +105,7 @@ class MacroPage {
       "wherever it is on the screen then. The pictures go into the Image Library.";
     this.recOpts[3].title = "Typed letters become one Type(\"...\") line. Off: every key is its own Press(...).";
     this.recOpts[5].title = "Minimize AutoKit while recording (it comes back when you stop).";
-    rec.querySelector(".card-title").append(keyLabel(el('<span class="hint rec-hint"></span>'), "{record} starts and stops, {emergency} stops too"));
+    rec.querySelector(".card-title").append(keyLabel(el('<span class="hint rec-hint"></span>'), "{record} starts and stops, {emergency} stops too", "{emergency} stops it"));
     // the options fold away behind a one-line summary, so the side column stays short
     this.recSummary = el('<button class="rec-summary" title="Show or hide the recording options"><span></span><i>Options ▾</i></button>');
     this.recSummary.onclick = () => { this.recBox.hidden = !this.recBox.hidden; this.summarize(); };
@@ -106,26 +117,76 @@ class MacroPage {
     this.lastRecorded = null;
 
     // -- profiles
-    this.profiles = new ProfileCard("macro", () => this.collect(), d => this.apply(d, true));
+    this.profiles = new ProfileCard("macro", () => this.collect(), d => this.loadProfile(d));
+    this.profiles.nameNow = () => (this.macros.list.find(m => m.id === this.macros.current) || {name: ""}).name;
 
     this.board = new Board("macro", {h: [code, {v: [run, rec, out, this.profiles.el]}], weights: [0.62, 0.38]},
       {fill: true, saved: bat.data.cards.macro, onSave: (k, d) => bat.saveCards(k, d)});
     body.appendChild(this.board.el);
     this.apply(bat.data.macro, false);
     this.running();
+    if (bat.data.macro_view === "blocks") this.setView("Blocks");
+  }
+
+  /* Code or blocks: two ways to look at the same macro. */
+  setView(v, byUser = false) {
+    const on = v === "Blocks", ed = this.editor, b = this.blocks;
+    this.view.set(v);
+    if (on === b.active) return;
+    if (on) {
+      const line = ed.value.slice(0, ed.ta.selectionStart).split("\n").length;
+      b.active = true;
+      ed.other = b;
+      ed.el.hidden = true;
+      b.el.hidden = false;
+      b.load(ed.value);
+      b.setProblems(this.problemsList);
+      b.setRunLine(ed.runLine);
+      if (line > 1) b.goto(line);
+    } else {
+      const now = ed.value, line = b.lineNow();
+      b.active = false;
+      ed.other = null;
+      b.el.hidden = true;
+      ed.el.hidden = false;
+      ed.value = b.start;                  // so one Ctrl+Z in the code takes back what the blocks changed
+      ed.replaceAll(now);
+      ed.render();
+      ed.setProblems(this.problemsList);
+      ed.goto(line);
+    }
+    this.board.prefer("r", on ? [0.72, 0.28] : null);       // blocks need a little more room
+    this.insertBtn.style.display = on ? "none" : "";
+    this._footShown = "";
+    this.signature("");
+    if (byUser) {
+      bat.data.macro_view = on ? "blocks" : "code";
+      bat.call("set_setting", "ui.macro_view", bat.data.macro_view);
+      (on ? b.space : ed.ta).focus({preventScroll: true});
+    }
   }
 
   // -- settings ---------------------------------------------------------------------------
   collect() {
     const record = {};
     for (const r of this.recOpts) record[r.dataset.key] = r.get();
-    return {code: this.editor.value, repeat: this.repeat.value, count: this.count.value.trim(), record,
+    return {id: this.macros.current, code: this.editor.value, repeat: this.repeat.value, count: this.count.value.trim(), record,
             test: this.testMode.get()};
   }
 
-  apply(data, save) {
+  /* A profile goes into the open macro. Its old code is not lost: Ctrl+Z, or the versions. */
+  async loadProfile(data) {
+    const code = typeof data.code === "string" ? data.code : "";
+    if (code !== this.editor.value) await this.replaceCode(code, "Before a profile was loaded");
+    this.apply(data, true, false);
+  }
+
+  apply(data, save, withCode = true) {
     data = data || {};
-    this.editor.value = typeof data.code === "string" ? data.code : "";
+    if (withCode) {
+      this.editor.setRunLine(0);
+      this.editor.value = typeof data.code === "string" ? data.code : "";
+    }
     this.repeat.set(["Once", "Times", "Loop"].includes(data.repeat) ? data.repeat : "Once");
     this.count.value = data.count || "10";
     this.testMode.set(!!data.test);
@@ -229,7 +290,7 @@ class MacroPage {
     this.logEl.style.display = name === "Log" ? "" : "none";
     const watch = name === "Variables";
     if (watch !== this.watching) { this.watching = watch; bat.call("macro_watch", watch); }
-    this.clearBtn.style.visibility = name === "Log" ? "visible" : "hidden";
+    this.clearBtn.style.display = name === "Log" ? "" : "none";
     if (name === "Log") this.logEl.scrollTop = this.logEl.scrollHeight;   // the newest lines
   }
 
@@ -238,6 +299,8 @@ class MacroPage {
     if (bat.tools.macro.running) return bat.call("tool_stop", "macro");
     return this.start();
   }
+
+  get here() { return this.runId === null || this.runId === this.macros.current; }   // the open macro is the one that runs
 
   async start() {
     this.saveNow(false);
@@ -250,13 +313,13 @@ class MacroPage {
       return r;
     }
     this.editor.setRunLine(0);
-    this.addLog([[null, `── Started ${new Date().toLocaleTimeString()} ──`]], "sep");
     return r;
   }
 
   running() {
     const on = !!bat.tools.macro.running;
     this.runbar.setRunning(on);
+    this.renderTabs();
     if (!on) this.setPaused(false);
     this.pauseBtn.style.display = this.stepBtn.style.display = on ? "" : "none";
     this.updateRecordButton();
@@ -268,7 +331,7 @@ class MacroPage {
     this.pauseBtn.classList.toggle("btn-primary", on);
     this.stepBtn.disabled = !on;
     this.editor.el.classList.toggle("paused", on);
-    if (on && line) this.editor.setRunLine(line, true);
+    if (on && line && this.here) this.editor.setRunLine(line, true);
   }
 
   testChanged() {
@@ -293,12 +356,13 @@ class MacroPage {
     this.varsEl.replaceChildren(frag);
   }
 
-  mouse(m) { this.menu.mouse(m); }
+  mouse(m) { this.menu.mouse(m); this.blocks.mouse(m); }
 
   // -- the Image Library changed: check the code again (picture names), update the menu
   libraryChanged() {
     this.checkNow(false);
     this.menu.build();
+    this.blocks.libraryChanged();
   }
 
   async keysChanged() {           // a key was named, renamed or blocked: the code is checked again
@@ -336,6 +400,12 @@ class MacroPage {
   // -- recording ----------------------------------------------------------------------------------
   hotkeysChanged() {                  // Settings > Hotkeys
     this.updateRecordButton();
+    for (const r of bat.data.hotkey_table || []) {         // the macros' own hotkeys are in that list too
+      const m = r.name.startsWith("macro:") && this.macros.list.find(x => x.id === r.name.slice(6));
+      if (m) { m.hotkey = r.combo; m.key = r.text; }
+    }
+    this.renderTabs();
+    this.menu.build();                // Insert > Position (F9)
     this.pauseBtn.title = `Pause the macro at its next line (${bat.data.pause_key || "F10"})`;
   }
 
@@ -355,24 +425,32 @@ class MacroPage {
   async recorded(m) {
     if (!m.code) return;
     bat.show("macro");
-    const code = m.code;
+    const code = m.code, what = `${m.info.actions} action${m.info.actions === 1 ? "" : "s"}`;
+    await this._asking;                   // a recording before this one is still waiting for its answer
     const current = this.editor.value;
     let choice = "Replace";
     if (current.trim() && current !== this.lastRecorded) {
-      choice = await choose("What should happen with the recorded code?",
-        `${m.info.actions} action${m.info.actions === 1 ? "" : "s"} in ${m.info.lines} line${m.info.lines === 1 ? "" : "s"}. Your code was changed since the last recording.`,
-        ["Replace", "Paste at end", "Copy", "Cancel"]);
+      this._asking = choose("What should happen with the recorded code?",
+        `${what} in ${m.info.lines} line${m.info.lines === 1 ? "" : "s"}. There is other code in the editor.`,
+        ["New macro", "Replace", "Paste at end", "Copy", "Throw it away"], {firm: true});
+      choice = await this._asking;
+      this._asking = null;
     }
-    if (choice === "Replace") { this.editor.replaceAll(code); this.lastRecorded = this.editor.value; }
-    else if (choice === "Paste at end") { this.editor.appendText(code); this.lastRecorded = null; }
+    if (choice === "New macro") { if (!await this.newMacro(code, "Recording")) choice = "Copy"; else this.lastRecorded = this.editor.value; }
+    if (choice === "Replace") { await this.replaceCode(code, "Before a recording replaced it"); this.lastRecorded = this.editor.value; }
+    else if (choice === "Paste at end") { this.editor.appendText(code); this.lastRecorded = null; this.saveNow(false); }
     else if (choice === "Copy") { copy(code); return; }
-    else return;
-    this.runbar.setStatus(`Recorded ${m.info.actions} action${m.info.actions === 1 ? "" : "s"}. Ctrl+Z brings the old code back.`, "ok");
-    this.saveNow(false);
+    else if (choice !== "New macro") return;
+    this.runbar.setStatus(`Recorded ${what}.` + (choice === "Replace" ? " Ctrl+Z brings the old code back." : ""), "ok");
   }
 
   // -- the help line under the editor: what the command at the caret wants --------------------------
   signature(before) {
+    if (this.blocks && this.blocks.active) {
+      this.foot.className = "code-foot";
+      this.foot.textContent = "Drag blocks, or click one to add it  ·  Del delete  ·  Ctrl+D copy  ·  Alt+↑↓ move  ·  Ctrl+Z undo  ·  right-click for more";
+      return;
+    }
     const ref = this.cmdIndex;
     let depth = 0, inText = false, arg = 0, name = null;
     for (let i = before.length - 1; i >= 0; i--) {   // the innermost open bracket before the caret
@@ -461,14 +539,16 @@ class MacroPage {
       return;
     }
     if (m.t === "recorded") return this.recorded(m);
-    if (m.t === "picked" || m.t === "overlay" || m.t === "captured_image") return this.menu.picked(m);
-    if (m.t === "captured") return this.menu.keyCaptured(m);
+    if (m.t === "picked" || m.t === "overlay" || m.t === "captured_image") return m.for === "block" ? this.blocks.picked(m) : this.menu.picked(m);
+    if (m.t === "captured") return this.macroKeyCaptured(m) || (this.blocks.waiting ? this.blocks.picked(m) : this.menu.keyCaptured(m));
+    if (m.t === "macros") { this.macros = m.macros; return this.renderTabs(); }
     if (m.t === "library_renamed" || m.t === "library_renumbered") return this.pictureChange(m);
-    if (m.t === "mouse") return this.menu.mouse(m);
+    if (m.t === "mouse") return this.mouse(m);
     if (m.t === "vars") return this.renderVars(m.rows, m.running);
+    if (m.macro !== undefined && m.macro !== this.runId) { this.runId = m.macro; this.renderTabs(); }
     if (m.t === "paused") {
       this.setPaused(true, m.line);
-      this.runbar.setStatus(m.text + `  ·  ${bat.data.pause_key || "F10"} or Continue goes on`, "warn");
+      this.runbar.setStatus(m.text + (bat.data.pause_key === NO_KEY ? "  ·  Continue goes on" : `  ·  ${bat.data.pause_key || "F10"} or Continue goes on`), "warn");
       if (m.vars) this.renderVars(m.vars, true);
       return;
     }
@@ -480,14 +560,17 @@ class MacroPage {
     if (m.t === "status") {
       if (this.paused && m.kind === "running") return;   // it stays "Paused" until Continue
       this.runbar.setStatus(m.text, m.kind);
-      if (m.kind === "running" && m.line) this.editor.setRunLine(m.line, document.activeElement !== this.editor.ta);
+      if (m.kind === "running" && m.text === "Starting...") {
+        this.addLog([[null, `── Started${m.macro_name ? ` "${m.macro_name}"` : ""} ${new Date().toLocaleTimeString()} ──`]], "sep");
+      }
+      if (m.kind === "running" && m.line && this.here) this.editor.setRunLine(m.line, document.activeElement !== this.editor.ta);
     } else if (m.t === "done") {
       this.setPaused(false);
       this.editor.setRunLine(0);
       this.runbar.setStatus(m.text, m.kind);
       if (m.kind === "error") {
         this.addLog([[m.line, "Error: " + (m.error || m.text).replace(/^Line \d+: /, "")]], "error");
-        if (m.line) this.editor.goto(m.line, true);
+        if (m.line && this.here) this.editor.goto(m.line, true);
         this.showTab("Log");
       } else {
         this.addLog([[null, m.kind === "ok" ? "── Finished ──" : "── Stopped ──"]], "sep");
@@ -519,11 +602,14 @@ class MacroPage {
     if (atBottom) box.scrollTop = box.scrollHeight;
   }
 }
+Object.assign(MacroPage.prototype, macroTabs);
 window.MacroPage = MacroPage;
 
 
-/* A choice between a few buttons (the recorder asks this). Resolves to the button text, or "Cancel". */
-function choose(title, text, buttons) {
+/* A choice between a few buttons (the recorder asks this). Resolves to the button text, or
+   "Cancel". firm: only a button answers it - a click next to the window or Esc must not throw
+   something away. onOpen(close): close(answer) closes it from outside. */
+function choose(title, text, buttons, {firm = false, onOpen = null} = {}) {
   return new Promise(resolve => {
     const back = el(`<div class="dialog-back"><div class="dialog wide"><h3>${esc(title)}</h3><p class="dim">${esc(text)}</p><div class="row"></div></div></div>`);
     const done = v => { back.remove(); resolve(v); };
@@ -532,10 +618,18 @@ function choose(title, text, buttons) {
       btn.onclick = () => done(b);
       back.querySelector(".row").appendChild(btn);
     });
-    back.addEventListener("keydown", e => { if (e.key === "Escape") done("Cancel"); });
-    back.addEventListener("pointerdown", e => { if (e.target === back) done("Cancel"); });
+    if (!firm) {
+      back.addEventListener("keydown", e => { if (e.key === "Escape") done("Cancel"); });
+      back.addEventListener("pointerdown", e => { if (e.target === back) done("Cancel"); });
+    } else back.addEventListener("pointerdown", e => {
+      if (e.target !== back) return;
+      const d = back.querySelector(".dialog");
+      d.classList.remove("nudge"); void d.offsetWidth; d.classList.add("nudge");      // "answer me first"
+    });
+    trapTab(back);
     document.body.appendChild(back);
     back.querySelector(".btn").focus();
+    if (onOpen) onOpen(done);
   });
 }
 
@@ -549,12 +643,19 @@ async function saveLanguageFile() {
   else if (r === "downloaded") bat.toast("The macro language was saved in your Downloads folder.", "ok", 5000);
 }
 
-async function saveTextFile(name, text) {
+async function saveTextFile(name, text, {ext = ".txt", type = "text/plain", about = "Text file", raw = false} = {}) {
+  if (!raw) text = text.replace(/\n/g, "\r\n");
+  if (window.pywebview && bat.api && bat.api.save_file) {      // this window cannot save files itself: Python asks where
+    const r = await bat.call("save_file", name, text, about, ext);
+    if (!r.ok && !r.cancelled) bat.toast(r.message, "error", 7000);
+    return r.ok ? "saved" : "cancelled";
+  }
+  const blob = new Blob([text], {type});
   if (window.showSaveFilePicker) {
     try {
-      const handle = await window.showSaveFilePicker({suggestedName: name, types: [{description: "Text file", accept: {"text/plain": [".txt"]}}]});
+      const handle = await window.showSaveFilePicker({suggestedName: name, types: [{description: about, accept: {[type]: [ext]}}]});
       const w = await handle.createWritable();
-      await w.write(new Blob([text.replace(/\n/g, "\r\n")], {type: "text/plain"}));
+      await w.write(blob);
       await w.close();
       return "saved";
     } catch (e) {
@@ -562,7 +663,7 @@ async function saveTextFile(name, text) {
     }
   }
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text.replace(/\n/g, "\r\n")], {type: "text/plain"}));
+  a.href = URL.createObjectURL(blob);
   a.download = name;
   document.body.appendChild(a);
   a.click();
@@ -610,12 +711,14 @@ class ExamplesMenu {
   async choose(ex) {
     this.close();
     const now = this.page.editor.value.trim();
+    let how = "Replace";
     if (now && now !== ex.code.trim()) {
-      const ok = await dialog(`Put the example "${ex.name}" in the editor? It replaces the code there now (to keep yours, save it first: Profiles > Save as...).`,
-        {okText: "Replace"});
-      if (!ok) return;
+      how = await choose(`The example "${ex.name}"`, "There is code in the editor. Where should the example go?",
+        ["New macro", "Replace", "Cancel"]);
+      if (how === "Cancel") return;
     }
-    this.page.apply(Object.assign(this.page.collect(), {code: ex.code}), true);
+    if (how === "New macro") { if (!await this.page.newMacro(ex.code, ex.name)) return; }
+    else if (now !== ex.code.trim()) await this.page.replaceCode(ex.code, "Before an example replaced it");
     const key = bat.tools.macro && bat.tools.macro.hotkey;
     bat.toast(`Example: ${ex.name}. ${key ? key + " or " : ""}Start runs it.`, "ok", 3000);
   }
@@ -651,7 +754,7 @@ class InsertMenu {
     this.all = [
       {group: "From the screen", name: "Picture (new)", help: "Drag a rectangle around something on the screen: it goes into the " +
         "Image Library and the code that finds it and clicks it is written for you.", pick: "picture"},
-      {group: "From the screen", name: `Position (${key})`, help: `Move the mouse to a spot and press ${key}: writes it like 750x550.`, pick: "position"},
+      {group: "From the screen", name: `Position (${key})`, help: key === NO_KEY ? "It needs a key: choose one for \"Pick a spot\" in Settings > Hotkeys." : `Move the mouse to a spot and press ${key}: writes it like 750x550.`, pick: "position"},
       {group: "From the screen", name: "Area", help: "Drag a rectangle on the screen: writes it like 100x200, 500x400.", pick: "area"},
       {group: "From the screen", name: "Color", help: "Click a pixel on the screen: writes its color like #FF8800.", pick: "color"},
       {group: "Keys", name: "Key (press it)", help: "Press any key or combo: writes Press(\"...\") with its name (inside brackets: just the name). " +
@@ -732,15 +835,16 @@ class InsertMenu {
     this.close();
     const ed = this.page.editor;
     if (it.pick === "position") {
+      if (noPickKey()) return;
       this.waiting = "position";
-      this.page.runbar.setStatus(`Move the mouse to the spot, then press ${bat.data.pick_key}. Esc cancels.`, "running");
+      this.page.runbar.setStatus(`Move the mouse to the spot, then press ${bat.data.pick_key}. ${bat.data.emergency} cancels.`, "running");
       return bat.call("pick_start", "macro", "insert");
     }
     if (it.picture) return this.insertPicture(it.picture);
     if (it.keyName) return this.insertKey(it.keyName);
     if (it.pick === "key") {
       this.waiting = "key";
-      this.page.runbar.setStatus("Press the key (or the combo) to write. Esc cancels.", "running");
+      this.page.runbar.setStatus(`Press the key (or the combo) to write. ${bat.data.emergency} cancels.`, "running");
       return bat.call("key_capture", "macro");
     }
     if (it.pick === "picture") {
@@ -786,7 +890,7 @@ class InsertMenu {
   }
 
   mouse(m) {
-    if (this.waiting === "position") this.page.runbar.setStatus(`Press ${bat.data.pick_key} at (${m.x}, ${m.y})  ·  Esc cancels`, "running");
+    if (this.waiting === "position") this.page.runbar.setStatus(`Press ${bat.data.pick_key} at (${m.x}, ${m.y})  ·  ${bat.data.emergency} cancels`, "running");
   }
 
   picked(m) {

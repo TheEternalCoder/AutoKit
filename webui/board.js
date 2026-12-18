@@ -32,6 +32,33 @@ class Board {
     this._corners(this.root);
     this._load();
     this._applyAll(this.root);
+    if (window.ResizeObserver) {
+      let waiting = 0;                                 // once per frame (and outside the browser's own layout step)
+      new ResizeObserver(() => { waiting = waiting || requestAnimationFrame(() => { waiting = 0; this._fit(); }); }).observe(this.el);
+    }
+  }
+
+  /* A window that is too narrow for cards side by side: those cards go under each other
+     (nothing is cut off or needs scrolling to the side). The sizes you chose stay. */
+  _fit() {
+    const width = this.el.clientWidth;
+    if (!width) return;                                // the page is not on screen
+    let any = false;
+    const walk = (node, room) => {
+      if (node.type === "leaf") return;
+      if (node.type === "h") {
+        const on = node.minW > room;
+        if (on !== !!node.stacked) {
+          node.stacked = on;
+          node.el.classList.toggle("stacked", on);
+          node.children.forEach((c, i) => this._applyChild(node, i));
+        }
+        any = any || on;
+        node.children.forEach((c, i) => walk(c, on ? room : (room - 16 * (node.children.length - 1)) * node.sizes[i]));
+      } else node.children.forEach(c => walk(c, room));
+    };
+    walk(this.root, width - 16);
+    this.el.classList.toggle("has-stacked", any);
   }
 
   // -- building the tree --------------------------------------------------------------
@@ -128,6 +155,11 @@ class Board {
 
   _applyChild(node, i) {
     const c = node.children[i], s = c.el.style;
+    if (node.type === "h" && node.stacked) {
+      s.flex = "none";
+      s.minWidth = "";
+      return;
+    }
     if (node.type === "h") {
       // an exact share of the room left after the gaps (flex-grow is not exact once a
       // card has a minimum width, so the gap would not follow the mouse)
@@ -153,7 +185,11 @@ class Board {
     if (!saved || typeof saved !== "object") return;
     for (const [id, sizes] of Object.entries(saved)) {
       const node = this.nodes[id];
-      if (!node || !Array.isArray(sizes) || sizes.length !== node.children.length) continue;
+      if (!node || !Array.isArray(sizes)) continue;
+      if (node.type === "v" && sizes.length < node.children.length) {     // a newer AutoKit has one more card at the end
+        while (sizes.length < node.children.length) sizes.push(null);
+      }
+      if (sizes.length !== node.children.length) continue;
       if (node.type === "h") {
         if (sizes.every(v => typeof v === "number" && v > 0)) {
           const total = sizes.reduce((a, b) => a + b, 0);
@@ -165,11 +201,23 @@ class Board {
     }
   }
 
+  /* Other sizes for a row for now, unless you chose your own (nothing is saved). */
+  prefer(id, sizes) {
+    const node = this.nodes[id];
+    if (!node) return;
+    const own = node.sizes.some((v, i) => Math.abs(v - (node.now || node.defaults)[i]) > 1e-4);
+    if (own) return;
+    node.now = sizes || node.defaults;
+    node.sizes = node.now.slice();
+    this._applyAll(node);
+  }
+
   data() {
     const out = {};
     for (const node of Object.values(this.nodes)) {
-      const same = node.sizes.every((v, i) => v === node.defaults[i] ||
-        (typeof v === "number" && typeof node.defaults[i] === "number" && Math.abs(v - node.defaults[i]) < 1e-4));
+      const usual = node.now || node.defaults;
+      const same = node.sizes.every((v, i) => v === usual[i] ||
+        (typeof v === "number" && typeof usual[i] === "number" && Math.abs(v - usual[i]) < 1e-4));
       if (!same) out[node.id] = node.sizes.map(v => typeof v === "number" ? Math.round(v * 10000) / 10000 : v);
     }
     return out;
@@ -179,7 +227,7 @@ class Board {
     for (const [node, i] of pairs) {
       for (const k of [i, i + 1]) {
         if (k >= node.children.length) continue;
-        node.sizes[k] = node.defaults[k];
+        node.sizes[k] = (node.now || node.defaults)[k];
       }
       if (node.type === "h") {   // keep the fractions summing to 1
         const total = node.sizes.reduce((a, b) => a + b, 0);
@@ -191,7 +239,7 @@ class Board {
   }
 
   resetAll() {
-    for (const node of Object.values(this.nodes)) node.sizes = node.defaults.slice();
+    for (const node of Object.values(this.nodes)) node.sizes = (node.now || node.defaults).slice();
     this._applyAll(this.root);
     this.onSave(this.key, this.data());
   }

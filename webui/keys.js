@@ -80,8 +80,8 @@ class KeysCard {
     this.addComboBtn.title = "A name for several keys pressed together, like Screenshot = Windows + Shift + S.";
     this.addComboBtn.onclick = () => this.newCombo();
     this.blockBtn = el('<button class="btn">Block a combo</button>');
-    this.blockBtn.title = "Press a combo (like Alt + F4) that the app must never press.";
-    this.blockBtn.onclick = () => this.capture("block");
+    this.blockBtn.title = "A combo (like Alt + F4) that the app must never press.";
+    this.blockBtn.onclick = () => this.howToGive("block");
     const tools = el('<div class="keys-tools"></div>');
     tools.append(this.search, this.addKeyBtn, this.addComboBtn, this.blockBtn);
     this.gameAll = switchRow("Game mode for every key", false, on => this.change({op: "game_all", on}));
@@ -236,6 +236,34 @@ class KeysCard {
   }
 
   // -- pressing keys: new key, combo, blocked combo ----------------------------------------------
+  /* Press the keys, or write them: some combos do something in Windows when you press them
+     (Alt + F4 closes this window). */
+  howToGive(what) {
+    if (this.capturing) { bat.call("key_capture_cancel"); return; }
+    popMenu(what === "block" ? this.blockBtn : this.addComboBtn, [
+      {label: "Press the keys", hint: "the next keys you press together", value: "press"},
+      {label: "Write the keys", hint: "for Alt + F4 and other combos that do something in Windows", value: "write"},
+    ], how => how === "press" ? this.capture(what) : this.write(what));
+  }
+
+  async write(what) {
+    const text = await dialog("Write the keys", {input: "", max: 60, placeholder: "alt+f4", okText: what === "block" ? "Block it" : "Save",
+      text: "With a + between them, like alt+f4 or win+shift+s."});
+    if (!text) { this.pendingCombo = null; return; }
+    await this.use(what, text);
+  }
+
+  /* The keys of a combo: pressed or written. */
+  async use(what, combo) {
+    if (what === "combo") {
+      const label = this.pendingCombo;
+      this.pendingCombo = null;
+      if (await this.change({op: "add_combo", label, combo}))
+        bat.toast(`Saved: ${label} = ${prettyCombo(combo)}. In a macro: Press("${label}")`, "ok", 5000);
+    } else if (await this.change({op: "block", combo, on: true}))
+      bat.toast(`Blocked ${prettyCombo(combo)}: the app will never press it.`, "ok", 4000);
+  }
+
   capture(what) {
     if (this.capturing) { bat.call("key_capture_cancel"); return; }
     this.capturing = what;
@@ -267,23 +295,16 @@ class KeysCard {
       return;
     }
     if (m.unknown) return bat.toast("Name this key first: + Add unknown key.", "warn", 5000);
-    if (what === "combo") {
-      const label = this.pendingCombo;
-      this.pendingCombo = null;
-      if (await this.change({op: "add_combo", label, combo: m.combo}))
-        bat.toast(`Saved: ${label} = ${prettyCombo(m.combo)}. In a macro: Press("${label}")`, "ok", 5000);
-      return;
-    }
-    if (what === "block" && await this.change({op: "block", combo: m.combo, on: true}))
-      bat.toast(`Blocked ${prettyCombo(m.combo)}: the app will never press it.`, "ok", 4000);
+    await this.use(what, m.combo);
   }
 
   async newCombo() {
     if (this.capturing) { bat.call("key_capture_cancel"); return; }
-    const label = await dialog("Name of the combo (like Screenshot). Then press its keys together:", {input: "", okText: "Next"});
+    const label = await dialog("Name of the combo", {input: "", okText: "Next", placeholder: "Screenshot",
+      text: "Next: press its keys together, or write them."});
     if (!label) return;
     this.pendingCombo = label;
-    this.capture("combo");
+    this.howToGive("combo");
   }
 
   async send(name) {

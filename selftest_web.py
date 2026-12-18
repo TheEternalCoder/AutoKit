@@ -1,6 +1,6 @@
 """Self-test of AutoKit V2 on a real computer (the real window, the real mouse and keyboard).
 
-Run "Run SelfTest.bat". Do not touch the mouse or keyboard for about seven minutes. It uses
+Run "Run SelfTest.bat". Do not touch the mouse or keyboard for about five minutes. It uses
 its own temporary settings, so your code, profiles and layout are not changed. At the end
 it saves data/selftest_web_report.zip - send that file.
 """
@@ -18,6 +18,7 @@ from pathlib import Path
 T0 = time.perf_counter()
 HERE = Path(__file__).resolve().parent
 REPORT_DIR = HERE / "data"
+ONLY = [x.strip() for x in os.environ.get("BAT_ONLY", "").split(",") if x.strip()]     # (a short test: only these parts of v21_tests)
 results: list = []
 shots: list = []
 
@@ -35,12 +36,32 @@ def info(name, detail):
 
 class WebviewDriver:
     """Runs JavaScript in the pywebview window."""
-    def __init__(self, window):
-        self.window = window
+    def __init__(self, window, place):
+        self.window, self.place = window, place
         self.mode = "pywebview"
+        self._n = 0
 
-    def js(self, code):
-        return self.window.evaluate_js(code)
+    def js(self, code, timeout=10):
+        """The value of the code. If it is a promise (a question to Python): what it becomes."""
+        self._n += 1
+        box = f"window.__st[{self._n}]"
+        self.window.evaluate_js(
+            "window.__st = window.__st || {}; (() => { let v; "
+            f"try {{ v = (0, eval)({json.dumps(code)}); }} catch (e) {{ {box} = {{error: String(e && e.stack || e)}}; return; }} "
+            f"Promise.resolve(v).then(v => {{ {box} = {{value: v === undefined ? null : v}}; }}, e => {{ {box} = {{error: String(e)}}; }}); }})(); 0")
+        end = time.perf_counter() + timeout
+        while True:
+            got = self.window.evaluate_js(f"JSON.stringify({box} || null)")
+            got = json.loads(got) if isinstance(got, str) else got
+            if got:
+                break
+            if time.perf_counter() > end:
+                raise TimeoutError("the page did not answer: " + code[:60])
+            time.sleep(0.01)
+        self.window.evaluate_js(f"delete {box}; 0")
+        if "error" in got:
+            raise RuntimeError(got["error"])
+        return got["value"]
 
     def resize(self, w, h):
         self.window.resize(w, h)
@@ -75,11 +96,220 @@ class EdgeDriver:
 
     def resize(self, w, h):
         import ctypes
-        import main_web
-        hwnd = main_web.find_own_window(any_process=True)
-        if hwnd:
+        if own_window():
             l, t, _r, _b = frame_bounds()
-            ctypes.windll.user32.MoveWindow(hwnd, l, t, w, h, True)
+            ctypes.windll.user32.MoveWindow(ctypes_ptr(own_window()), l, t, w, h, True)
+
+
+# ---------------------------------------------------------------------------- whose window is it?
+OWN = {"hwnd": None, "edge": False, "others": (), "target": None, "notes": 0}
+
+
+def own_window():
+    """The AutoKit window of this test (never the one of another AutoKit that is open)."""
+    import main_web
+    if not OWN["hwnd"]:
+        OWN["hwnd"] = main_web.find_own_window(any_process=OWN["edge"], but=OWN["others"])
+    return OWN["hwnd"]
+
+
+def _family() -> set:
+    """The process numbers of this test and of everything it started."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ENTRY(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
+                    ("module", wintypes.DWORD), ("threads", wintypes.DWORD), ("parent", wintypes.DWORD), ("prio", wintypes.LONG),
+                    ("flags", wintypes.DWORD), ("exe", wintypes.WCHAR * 260)]
+    k = ctypes.WinDLL("kernel32")
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap, parents = k.CreateToolhelp32Snapshot(2, 0), {}
+    e = ENTRY()
+    e.size = ctypes.sizeof(ENTRY)
+    more = k.Process32FirstW(snap, ctypes.byref(e))
+    while more:
+        parents[e.pid] = e.parent
+        more = k.Process32NextW(snap, ctypes.byref(e))
+    k.CloseHandle(snap)
+    family, grew = {os.getpid()}, True
+    while grew:
+        new = {pid for pid, parent in parents.items() if parent in family and pid not in family}
+        family |= new
+        grew = bool(new)
+    return family
+
+
+def whose(p) -> str:
+    """Whose window is at this place of the screen: "app", "target", "helper" (the picking layer, an
+    overlay), or the name of another program. "" where it cannot be told (not Windows)."""
+    from core import inputs, winutil
+    if sys.platform != "win32":
+        return ""
+    root = inputs.root_window_at(*p)
+    if root and root == own_window():
+        return "app"
+    if root and OWN["target"] is not None and root == OWN["target"].hwnd:
+        return "target"
+    if root:
+        import ctypes
+        from ctypes import wintypes
+        pid = wintypes.DWORD()
+        ctypes.WinDLL("user32").GetWindowThreadProcessId(ctypes_ptr(root), ctypes.byref(pid))
+        if pid.value in _family():
+            return "helper"
+    return winutil.program_of(root) or "another program"
+
+
+def note(what, detail):
+    """Something is not where the test needs it (at most 12 lines of them)."""
+    OWN["notes"] += 1
+    if OWN["notes"] <= 12:
+        info(what, detail)
+
+
+class Hand:
+    """The real mouse. Its buttons only go down on a window of this test: never in another program,
+    whatever happened to the windows in the meantime."""
+
+    def __init__(self, mouse):
+        self._mouse, self._held = mouse, False
+
+    @property
+    def position(self):
+        return self._mouse.position
+
+    @position.setter
+    def position(self, p):
+        self._mouse.position = p
+
+    def _mine(self) -> bool:
+        owner = whose(self.position)
+        if owner in ("app", "target", "helper", ""):
+            return True
+        note("a click was left out", f"at {self.position} there is another program: {owner}")
+        return False
+
+    def press(self, button):
+        if self._mine():
+            self._held = True
+            self._mouse.press(button)
+
+    def release(self, button):
+        if self._held:
+            self._held = False
+            self._mouse.release(button)
+
+    def click(self, button, count=1):
+        if self._mine():
+            self._mouse.click(button, count)
+
+
+def bring_back() -> None:
+    """AutoKit and the blue window are where the test needs them (or they are brought back)."""
+    if sys.platform != "win32":
+        return
+    from webapp import desktop
+    hwnd, target = own_window(), OWN["target"]
+    if hwnd and _user32().IsIconic(ctypes_ptr(hwnd)):
+        note("AutoKit was minimized", "it is brought back")
+        desktop.show(hwnd)
+        time.sleep(0.8)
+    if target is not None and target.rect and whose(target.point(0.5, 0.75)) not in ("target", "helper"):
+        note("the blue window was not on the screen", f"in front: {_front_program()}. It is brought back")
+        target.send("raise")
+        time.sleep(0.8)
+
+
+def _save_window() -> bool:
+    """Is a "Save as" window of this test in front?"""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.WinDLL("user32")
+    u.GetForegroundWindow.restype = ctypes.c_void_p
+    hwnd, name, pid = u.GetForegroundWindow(), ctypes.create_unicode_buffer(80), wintypes.DWORD()
+    if not hwnd:
+        return False
+    u.GetClassNameW(ctypes_ptr(hwnd), name, 80)
+    u.GetWindowThreadProcessId(ctypes_ptr(hwnd), ctypes.byref(pid))
+    return name.value == "#32770" and pid.value == os.getpid()
+
+
+def _close_save_windows() -> None:
+    """None of them stays open (the page waits for it), wherever it is."""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.WinDLL("user32")
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _lparam):
+        name, pid = ctypes.create_unicode_buffer(80), wintypes.DWORD()
+        u.GetClassNameW(ctypes_ptr(hwnd), name, 80)
+        u.GetWindowThreadProcessId(ctypes_ptr(hwnd), ctypes.byref(pid))
+        if name.value == "#32770" and pid.value == os.getpid() and u.IsWindowVisible(ctypes_ptr(hwnd)):
+            u.PostMessageW(ctypes_ptr(hwnd), 0x0111, 2, 0)            # its Cancel button
+        return True
+    u.EnumWindows(visit, 0)
+
+
+def _front_program() -> str:
+    import ctypes
+    from core import winutil
+    u = ctypes.WinDLL("user32")
+    u.GetForegroundWindow.restype = ctypes.c_void_p
+    return winutil.program_of(u.GetForegroundWindow()) or "nothing"
+
+
+def focus_on(target, ms, button) -> None:
+    """A real click into the blue window: the keys go there now."""
+    spot = target.point(0.5, 0.75)
+    ms.position = spot
+    time.sleep(0.15)
+    if whose(spot) not in ("target", "helper", ""):
+        bring_back()
+    ms.click(button)
+    time.sleep(0.4)
+
+
+def click_page(window, ms, button, selector, fx=0.5, fy=0.5, block="nearest"):
+    """A real click on something in the page. Gives back where it was, or None."""
+    js(window, f"(e => e && e.scrollIntoView({{block: '{block}', behavior: 'instant'}}))(document.querySelector({json.dumps(selector)}))")
+    time.sleep(0.15)
+    p = screen_point(window, selector, fx, fy)
+    if p is None:
+        return None
+    if whose(p) not in ("app", ""):
+        from webapp import desktop
+        note("AutoKit was not in front", f"at {p} there is: {whose(p)}. It is brought back")
+        desktop.show(own_window())
+        time.sleep(0.8)
+        p = screen_point(window, selector, fx, fy)
+    ms.position = p
+    time.sleep(0.15)
+    ms.click(button)
+    time.sleep(0.3)
+    return p
+
+
+def drawn_again(window, after) -> None:
+    """The window came back: is its page really on the screen (not one dark area), and awake?"""
+    if sys.platform != "win32":
+        return
+    from PIL import ImageGrab
+    colors, awake, end = 0, False, time.perf_counter() + 3
+    while time.perf_counter() < end:
+        js(window, "window.__again = 0; requestAnimationFrame(() => { window.__again = 1; }); 0")
+        _hwnd, x, y = client_origin()
+        w, h = js(window, "[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]")
+        small = ImageGrab.grab(bbox=(x + 5, y + 5, x + int(w) - 5, y + int(h) - 5), all_screens=True).convert("RGB").resize((80, 50)).tobytes()
+        colors, awake = len({small[i:i + 3] for i in range(0, len(small), 3)}), bool(js(window, "window.__again"))
+        if colors > 40 and awake:
+            break
+        time.sleep(0.2)
+    check(f"... and the page is drawn again ({after})", colors > 40 and awake,
+          f"{colors} colors, awake: {awake}, the page says: {js(window, 'document.visibilityState')}")
 
 
 def main() -> int:
@@ -112,7 +342,9 @@ def main() -> int:
     info("window mode", "pywebview (WebView2)" if mode == "webview" else "Edge app mode")
 
     if mode == "edge":
+        from core import winutil
         from webapp.server import LocalServer, open_app_window
+        OWN.update(edge=True, others=winutil.autokit_windows())
         driver = EdgeDriver(pusher)
 
         class TestApi(Api):
@@ -123,7 +355,7 @@ def main() -> int:
         server = LocalServer(TestApi(ctl), pusher)
         server.start()
         loaded = server.first_client
-        open_app_window(server.url + "&test=1", tmp / "edge", (1100, 760))
+        open_app_window(server.url + "&test=1", tmp / "edge", ("--window-size=1100,760",))
         try:
             tests(driver, ctl, loaded)
         except Exception:
@@ -143,7 +375,7 @@ def main() -> int:
     api = Api(ctl)
     index = str(HERE / "webui" / "index.html")
     window = webview.create_window(main_web.TITLE, url=index, js_api=api, width=1100, height=760,
-                                   min_size=(900, 600), background_color="#0C111B", text_select=True)
+                                   min_size=(900, 600), background_color=main_web.EMPTY, text_select=True)
     loaded = threading.Event()
 
     def send(js):
@@ -151,12 +383,15 @@ def main() -> int:
 
     def on_loaded():
         pusher.connect(send)
+        main_web.text_menus(window, log)
         loaded.set()
     window.events.loaded += on_loaded
+    place = main_web.WindowPlace(ctl, "window_web")
+    main_web.PageWaker(window, place, log)                  # (as the app does)
 
     def run():
         try:
-            tests(WebviewDriver(window), ctl, loaded)
+            tests(WebviewDriver(window, place), ctl, loaded)
         except Exception:
             check("the test itself", False, traceback.format_exc())
         finally:
@@ -174,10 +409,8 @@ def main() -> int:
 def close_edge_window():
     try:
         import ctypes
-        import main_web
-        hwnd = main_web.find_own_window(any_process=True)
-        if hwnd:
-            ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        if own_window():
+            ctypes.windll.user32.PostMessageW(ctypes_ptr(own_window()), 0x0010, 0, 0)  # WM_CLOSE
     except Exception:
         pass
 
@@ -205,9 +438,8 @@ def client_origin():
     the window, so the window's client area is NOT where the page starts."""
     import ctypes
     from ctypes import wintypes
-    import main_web
     user32 = ctypes.windll.user32
-    hwnd = main_web.find_own_window(any_process=True)
+    hwnd = own_window()
     found = []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -219,13 +451,13 @@ def client_origin():
         return True
 
     if hwnd:
-        user32.EnumChildWindows(hwnd, visit, 0)
+        user32.EnumChildWindows(ctypes_ptr(hwnd), visit, 0)
     if found:
         rect = wintypes.RECT()
         user32.GetWindowRect(found[0], ctypes.byref(rect))
         return hwnd, rect.left, rect.top
     pt = wintypes.POINT(0, 0)
-    user32.ClientToScreen(hwnd, ctypes.byref(pt))
+    user32.ClientToScreen(ctypes_ptr(hwnd), ctypes.byref(pt))
     return hwnd, pt.x, pt.y
 
 
@@ -290,7 +522,7 @@ def tests(window, ctl, loaded):
 
 def _tests(window, ctl, loaded):
     from pynput import keyboard, mouse
-    kb, ms = keyboard.Controller(), mouse.Controller()
+    kb, ms = keyboard.Controller(), Hand(mouse.Controller())
     import main_web
 
     ok = loaded.wait(30) and wait_js(window, "!!(window.bat && bat.data && document.querySelector('#nav-tools .nav-item'))", 15)
@@ -299,16 +531,23 @@ def _tests(window, ctl, loaded):
         return
     engine = js(window, "navigator.userAgent")
     check("it is drawn by WebView2 (Chromium)", "Edg/" in engine or "Chrome/" in engine, engine)
-    hwnd = main_web.find_own_window(any_process=True)
+    hwnd = own_window()
     if hwnd:
         ctl.inputs.set_own_window(hwnd)
         ctl.set_window(hwnd)
+        if hasattr(window, "place"):
+            window.place.hwnd = hwnd
         import logging
         main_web.show_as_autokit(hwnd, logging.getLogger("selftest_web"))     # as the app does
     ctl.loop.call(ctl.start_hotkeys)
     info("window", f"shown in {window.mode}")
     time.sleep(0.6)
     shot("home")
+    if ONLY:
+        def short_tap(key):
+            kb.press(key); kb.release(key); time.sleep(0.05)
+        info("a short test", "only: " + ", ".join(ONLY))
+        return tool_tests(window, ctl, kb, ms, keyboard, mouse, short_tap)
 
     # -- the Macro page with the real mouse
     p = screen_point(window, '.nav-item[data-page="macro"]')
@@ -453,7 +692,7 @@ def _tests(window, ctl, loaded):
     js(window, "bat.show('home')")
     time.sleep(1.0)
     c0, t0 = time.process_time(), time.perf_counter()
-    time.sleep(3.0)
+    time.sleep(6.0)
     cpu = (time.process_time() - c0) / (time.perf_counter() - t0) * 100
     check("idle CPU of the Python side is near zero", cpu < 1.0, f"{cpu:.2f}% of one core", warn=True)
     errors = js(window, "window.__pageErrors || []")
@@ -467,7 +706,7 @@ class Target:
     def __init__(self, x, y, w, h, color="#3366CC"):
         import subprocess
         self.events: list = []
-        self.rect = None
+        self.rect = self.hwnd = None
         flags = 0x08000000 if sys.platform == "win32" else 0
         self.proc = subprocess.Popen([sys.executable, str(HERE / "selftest_target.py"), str(x), str(y), str(w), str(h), color],
                                      stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -488,6 +727,7 @@ class Target:
                 if e["k"] == "ready":
                     self.rect = (e["x"], e["y"], e["w"], e["h"])
                     self.pattern = tuple(e.get("pattern") or (0, 0, 0, 0))
+                    self.hwnd = e.get("hwnd")
                     return True
             time.sleep(0.05)
         return False
@@ -548,7 +788,7 @@ def tool_tests(window, ctl, kb, ms, keyboard, mouse, tap):
     import ctypes
     user32 = ctypes.windll.user32
     sw, sh = ctl.screen
-    target = Target(sw - 400, sh - 380, 330, 250)
+    target = OWN["target"] = Target(sw - 400, sh - 380, 330, 250)
     if not target.wait_ready():
         check("the self-test target window opens", False, "it did not open within 10 seconds")
         target.close()
@@ -559,16 +799,7 @@ def tool_tests(window, ctl, kb, ms, keyboard, mouse, tap):
     tx, ty = target.point()
 
     def click(selector):
-        js(window, f"(e => e && e.scrollIntoView({{block: 'center'}}))(document.querySelector({json.dumps(selector)}))")
-        time.sleep(0.1)
-        p = screen_point(window, selector)
-        if p is None:
-            return False
-        ms.position = p
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
-        time.sleep(0.15)
-        return True
+        return click_page(window, ms, mouse.Button.left, selector, block="center") is not None
 
     def status(tid):
         return js(window, f"document.querySelector('[data-page=\"{tid}\"].page .runbar .status span').textContent")
@@ -578,6 +809,11 @@ def tool_tests(window, ctl, kb, ms, keyboard, mouse, tap):
         time.sleep(0.4)
 
     rules = lambda count: {"mode": "Number of times" if count else "Until stopped", "count": str(count or 10), "minutes": "0", "delay": "0"}
+    if ONLY:
+        try:
+            return v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup)
+        finally:
+            target.close()
     try:
         # -- every tool page opens in the new window
         click('.nav-item[data-page="autoclicker"]')
@@ -642,9 +878,10 @@ def tool_tests(window, ctl, kb, ms, keyboard, mouse, tap):
         js(window, "bat.show('screeninfo')")
         ms.position = (tx, ty)
         ok = wait_js(window, f"document.querySelector('[data-page=\"screeninfo\"] .big-pos').textContent.split(/\\s+/).join(' ') === 'X {tx} Y {ty}'", 3)
+        color = wait_js(window, "document.querySelector('[data-page=\"screeninfo\"].page').innerText.includes('#3366CC')", 1)
         text = js(window, "document.querySelector('[data-page=\"screeninfo\"].page').innerText")
         check("Screen Info shows the real mouse position live", ok, js(window, "document.querySelector('[data-page=\"screeninfo\"] .big-pos').textContent"))
-        check("... and the color under it", "#3366CC" in text, text[:120].replace("\n", " | "))
+        check("... and the color under it", color, text[:120].replace("\n", " | "))
         tap(keyboard.Key.f9)
         ok = wait_js(window, f"document.getElementById('status-msg').textContent === 'Copied: {tx}x{ty}'", 3)
         check("F9 on Screen Info copies the position", ok, js(window, "document.getElementById('status-msg').textContent"))
@@ -702,6 +939,7 @@ def tool_tests(window, ctl, kb, ms, keyboard, mouse, tap):
                   f"{text} | {len(downs)} clicks reached the target")
             check("... the window minimizes while watching and comes back", minimized and not user32.IsIconic(hwnd),
                   f"minimized {minimized}, restored {not user32.IsIconic(hwnd)}")
+            drawn_again(window, "after the Screen Finder")
         # -- Stage 5: record the real mouse and keyboard, then play it back
         js(window, "bat.show('macro'); bat.pages.macro.apply({code: 'Wait(1)', repeat: 'Once', "
                    "record: {moves: true, clicks: true, keys: true, type_text: true, waits: true, minimize: true}}, true); "
@@ -735,6 +973,7 @@ def tool_tests(window, ctl, kb, ms, keyboard, mouse, tap):
               " | ".join(body[:12]))
         check("... the window minimizes while recording and comes back", minimized and not user32.IsIconic(hwnd),
               f"minimized {minimized}, restored {not user32.IsIconic(hwnd)}")
+        drawn_again(window, "after a recording")
         problems = js(window, "bat.pages.macro.problemsList.filter(p => p.level === 'error').length")
         check("... and the recorded code has no errors", problems == 0, f"{problems} errors")
         shot("macro_recorded")
@@ -760,17 +999,25 @@ def tool_tests(window, ctl, kb, ms, keyboard, mouse, tap):
         tap(keyboard.Key.f9)
         ok = wait_js(window, f"bat.pages.macro.editor.value.includes('{tx}x{ty}')", 3)
         check("Insert > Position (F9) writes the real mouse position", ok, js(window, "bat.pages.macro.editor.value.slice(-40)"))
+        bring_back()
         stage6_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, user32)
+        bring_back()
         stage7_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status)
+        bring_back()
         stage8_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status)
+        bring_back()
         stage9_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup)
+        bring_back()
         stage10_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status)
+        bring_back()
         stage10_5_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup)
+        bring_back()
         stage11_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup)
         stage11_5_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup)
         stage12_tests(window, ctl)
         stage12_2_tests(window, ctl, target)
         release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup)
+        v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup)
         text = js(window, "bat.call('macro_reference_text')")
         check("the command list for people and AI is complete", isinstance(text, str) and "MoveMouseBy(" in text and "THE BASICS" in text,
               f"{len(text or '')} characters")
@@ -897,10 +1144,7 @@ def stage7_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status):
         return js(window, "[...document.querySelectorAll('[data-page=\"macro\"] .panel.log .log-row:not(.sep)')].map(r => r.lastChild.textContent)")
 
     def focus_target():
-        ms.position = target.point(0.5, 0.75)
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
-        time.sleep(0.4)
+        focus_on(target, ms, mouse.Button.left)
 
     # -- windows and the clipboard (started with F4 while the target is in front)
     prepare('Log(WindowActive("self-test target"), WindowExists("self-test target"), WindowExists("no such window 4711"))\n'
@@ -967,10 +1211,7 @@ def stage8_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status):
         return log_rows()
 
     def focus_target():
-        ms.position = target.point(0.5, 0.75)
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
-        time.sleep(0.4)
+        focus_on(target, ms, mouse.Button.left)
 
     tx, ty = target.point(0.3, 0.6)
     # -- a function that clicks, used twice
@@ -1036,10 +1277,7 @@ def stage9_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setu
     from core import inputs, keys
 
     def focus_target():
-        ms.position = target.point(0.5, 0.75)
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
-        time.sleep(0.4)
+        focus_on(target, ms, mouse.Button.left)
 
     def send(name):
         info = keys.parse(name)[0]
@@ -1071,7 +1309,8 @@ def stage9_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setu
     js(window, "bat.pages.autopress.capture()")
     time.sleep(0.3)
     focus_target()
-    send("vk136")
+    kb.press(keyboard.KeyCode.from_vk(136))              # (like a key of yours: AutoKit's own keys do not count here)
+    kb.release(keyboard.KeyCode.from_vk(136))
     asked = wait_js(window, "!!document.querySelector('.dialog input')", 3)
     if asked:
         js(window, "const i = document.querySelector('.dialog input'); i.value = 'Selftest Key'; "
@@ -1080,6 +1319,7 @@ def stage9_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setu
     chips = js(window, "[...document.querySelectorAll('[data-page=\"autopress\"] .keychip span')].map(s => s.textContent)")
     check("AutoPress: Add key, then a key with no name -> it asks for a name -> the key is added",
           asked and chips == ["Selftest Key"], f"asked {asked} | {chips}")
+    js(window, "bat.call('key_capture_cancel')")
     ctl.loop.call(ctl.keys.update, {"op": "remove_custom", "name": "selftestkey"})
     time.sleep(0.3)
 
@@ -1241,10 +1481,7 @@ def stage10_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status):
     """The stopwatch with the real F8 keys, and the screen overlays really on the screen:
     visible, click-through, dragged in move mode, the big flash message."""
     def focus_target():
-        ms.position = target.point(0.5, 0.75)
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
-        time.sleep(0.4)
+        focus_on(target, ms, mouse.Button.left)
 
     def combo(mod, key):
         kb.press(mod); time.sleep(0.03); tap(key); time.sleep(0.03); kb.release(mod)
@@ -1346,10 +1583,7 @@ def stage10_5_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, s
     from webapp.detectorenv import DetectorEnv
 
     def focus_target():
-        ms.position = target.point(0.5, 0.75)
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
-        time.sleep(0.4)
+        focus_on(target, ms, mouse.Button.left)
 
     def fired(name):
         rows = js(window, "[...document.querySelectorAll('[data-page=\"detector\"] .det-log .log-row.fired')].map(e => e.textContent)") or []
@@ -1402,13 +1636,20 @@ def stage10_5_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, s
         check("Detector: the computer's sound level can be read", False, traceback.format_exc()[-400:])
 
     # -- a recorded sound is found again (needs: pip install soundcard)
-    try:
-        sound._soundcard()
-        have_sc = True
-    except sound.SoundError:
-        have_sc = False
-    if not have_sc:
+    problem = []
+
+    def load():
+        try:
+            sound._soundcard()
+        except Exception as exc:
+            problem.append(str(exc))
+    loader = threading.Thread(target=load)
+    loader.start()
+    loader.join()
+    if problem == [sound.NEEDS_SOUNDCARD]:
         info("Detector: recorded sounds and the microphone", "skipped: the soundcard library is not installed (pip install soundcard)")
+    elif problem:
+        check("Detector: the sound library starts (on a new thread, like in the app)", False, problem[0])
     else:
         def tune():
             winsound.Beep(1200, 250)
@@ -1437,14 +1678,6 @@ def stage10_5_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, s
                   f"recorded {len(clip) / sound.RATE:.2f} s | the same sound {same * 100:.0f}% | another sound {other * 100:.0f}%", warn=True)
         except Exception:
             check("Detector: recording a sound", False, traceback.format_exc()[-400:], warn=True)
-        try:
-            mic = sound.MicMeter()
-            time.sleep(0.6)
-            level = mic.peak()
-            mic.close()
-            info("Detector: the microphone", f"works (level now {level * 100:.0f}%)")
-        except Exception as exc:
-            info("Detector: the microphone", f"not available: {exc}")
 
     # -- 8 detectors at once, started with the real F11
     folder = tempfile.mkdtemp(prefix="bat_selftest_")
@@ -1585,10 +1818,7 @@ def stage11_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
         return js(window, "[...document.querySelectorAll('[data-page=\"macro\"] .panel.log .log-row:not(.sep)')].map(r => r.lastChild.textContent)") or []
 
     def focus_target():                 # keys go to the target (F12 in the app's window would open its DevTools)
-        ms.position = target.point(0.5, 0.75)
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
-        time.sleep(0.4)
+        focus_on(target, ms, mouse.Button.left)
 
     t = ctl.timing
     if t.sw_running:
@@ -1822,15 +2052,13 @@ def release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
 
     def part(name, fn):
         try:
+            bring_back()
             fn()
         except Exception:
             check(name, False, traceback.format_exc()[-700:])
 
     def focus_target():
-        ms.position = target.point(0.5, 0.75)
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
-        time.sleep(0.4)
+        focus_on(target, ms, mouse.Button.left)
 
     def spot_clicks(mark, spot, button=None):
         return [d for d in target.since(mark, "down") if abs(d["x"] - spot[0]) <= 2 and abs(d["y"] - spot[1]) <= 2
@@ -1867,7 +2095,7 @@ def release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
         r2 = js(window, "bat.call('open_place', 'C:/Windows')")
         check("... its link goes to the project page (and nothing else can be opened from the page)",
               (r1 or {}).get("ok") and got1 == paths.PROJECT_URL and not (r2 or {}).get("ok"), f"{got1} | {r2}")
-        check("the sidebar shows the version as V2", js(window, "document.getElementById('brand-version').textContent") == paths.VERSION)
+        check("the sidebar shows the version", js(window, "document.getElementById('brand-version').textContent") == paths.VERSION)
     part("Settings > About", about)
 
     # -- every page opens, with no error
@@ -2086,6 +2314,7 @@ def release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
         back = not user32.IsIconic(ctypes_ptr(hwnd))
         check("the tray menu's \"Show AutoKit\" brings the minimized window back", small and back, f"minimized {small}, back {back}")
         time.sleep(0.5)
+        drawn_again(window, "after the tray's Show")
     part("the tray", tray_more)
 
     # -- the tour: the real button, then the real Esc
@@ -2093,12 +2322,7 @@ def release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
         js(window, "bat.show('settings')")
         time.sleep(0.4)
         sel = '[data-page="settings"] .about-btns .btn'
-        js(window, f"document.querySelector({json.dumps(sel)}).scrollIntoView({{block: 'center'}})")
-        time.sleep(0.3)
-        p = screen_point(window, sel)
-        ms.position = p
-        time.sleep(0.15)
-        ms.click(mouse.Button.left)
+        click_page(window, ms, mouse.Button.left, sel, block="center")
         visible = "(e => !!e && e.getClientRects().length > 0)(document.querySelector('.tour-box'))"
         shown = wait_js(window, visible, 3)
         shot("tour")
@@ -2165,6 +2389,440 @@ def release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
         errors = [l for l in lines if " ERROR " in l]
         info("the app's log", f"{len(lines)} lines, {len(errors)} errors" + (": " + " || ".join(e[20:160] for e in errors[:3]) if errors else ""))
     part("memory", memory)
+
+
+def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
+    """Version 2.1: the important fixes (Esc while Shift is held, Space and the Start button,
+    the cooldown, emoji, the smooth mouse) and the new things (macro blocks with a real drag,
+    several macros with their own hotkeys, AFK mode, "only while this window is in front",
+    the Test button, Share and Import, the games list, the chart on Home)."""
+    TITLE = "self-test target"
+
+    def part(name, fn):
+        if ONLY and name not in ONLY:
+            return
+        try:
+            bring_back()
+            fn()
+        except Exception:
+            check(name, False, traceback.format_exc()[-700:])
+
+    def focus_target():
+        focus_on(target, ms, mouse.Button.left)
+
+    def keys_since(mark, name):
+        return [e for e in target.since(mark, "key") if key_of(e) == name]
+
+    def click_on(selector, fx=0.5, fy=0.5):
+        return click_page(window, ms, mouse.Button.left, selector, fx, fy)
+
+    def drag(a, b):
+        ms.position = a
+        time.sleep(0.15)
+        ms.press(mouse.Button.left)
+        for i in range(1, 16):
+            ms.position = (a[0] + (b[0] - a[0]) * i // 15, a[1] + (b[1] - a[1]) * i // 15)
+            time.sleep(0.02)
+        time.sleep(0.15)
+        ms.release(mouse.Button.left)
+        time.sleep(0.4)
+
+    times = lambda n: {"mode": "Number of times", "count": str(n), "minutes": "0", "delay": "0"}     # noqa: E731
+    forever = {"mode": "Until stopped", "count": "10", "minutes": "0", "delay": "0"}
+    code_now = lambda: js(window, "bat.pages.macro.editor.value")        # noqa: E731
+
+    # -- Esc and the hotkeys while Shift is held down
+    def held():
+        setup("autopress", {"keys": [{"key": "x", "hold": "20", "wait": "20"}], "together": False, "type": "Single",
+                            "interval": ["0", "0", "0", "80"], "mode": "Toggle", "rules": forever})
+        focus_target()
+        tap(keyboard.Key.f7)
+        on = wait_js(window, "bat.tools.autopress.running", 2)
+        time.sleep(0.3)
+        kb.press(keyboard.Key.shift)
+        time.sleep(0.15)
+        tap(keyboard.Key.esc)
+        off = wait_js(window, "!bat.tools.autopress.running", 2)
+        kb.release(keyboard.Key.shift)
+        check("Esc stops a tool while Shift is held down (real keys)", on and off, f"running {on}, stopped {off}")
+        if not off:
+            js(window, "bat.call('emergency_stop')")
+        focus_target()
+        kb.press(keyboard.Key.shift)
+        time.sleep(0.1)
+        tap(keyboard.Key.f7)
+        on = wait_js(window, "bat.tools.autopress.running", 2)
+        kb.release(keyboard.Key.shift)
+        time.sleep(0.2)
+        kb.press(keyboard.Key.ctrl)
+        time.sleep(0.1)
+        tap(keyboard.Key.f7)
+        off = wait_js(window, "!bat.tools.autopress.running", 2)
+        kb.release(keyboard.Key.ctrl)
+        check("F7 starts AutoPress while Shift is held down, and stops it while Ctrl is", on and off, f"running {on}, stopped {off}")
+        if not off:
+            js(window, "bat.call('emergency_stop')")
+    part("hotkeys while a key is held", held)
+
+    # -- a tool that presses Space, started with its Start button, does not stop itself
+    def own_space():
+        setup("autopress", {"keys": [{"key": "space", "hold": "20", "wait": "20"}], "together": False, "type": "Single",
+                            "interval": ["0", "0", "0", "120"], "mode": "Toggle", "rules": times(5)})
+        click_on('[data-page="autopress"] .runbar button')
+        done = wait_js(window, "!bat.tools.autopress.running && /^(Finished|Stopped)/.test(document.querySelector("
+                               "'[data-page=\"autopress\"].page .runbar .status span').textContent)", 6)
+        text = status("autopress")
+        check("AutoPress with Space, started by a real click on Start: it does not press its own Stop button",
+              done and text.startswith("Finished") and "5" in text, text)
+    part("Space and the Start button", own_space)
+
+    # -- an emoji, typed for real
+    def emoji():
+        js(window, "bat.show('macro'); bat.pages.macro.apply(" + json.dumps({"code": 'Type("Hi \U0001F600")', "repeat": "Once", "test": False}) + ", true)")
+        time.sleep(0.6)
+        focus_target()
+        target.clear()
+        tap(keyboard.Key.f4)
+        wait_js(window, "bat.tools.macro.running", 2)
+        wait_js(window, "!bat.tools.macro.running", 4)
+        time.sleep(0.3)
+        got = target.text().encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        check("Type(\"Hi \U0001F600\") types the emoji", got == "Hi \U0001F600", ascii(got), warn=True)
+    part("emoji", emoji)
+
+    # -- the Detector: a color that comes back during the cooldown, and "only while this window is in front"
+    def detector():
+        x, y, w, h = target.rect                # (not the top: its pattern has a green of its own)
+        rule = {"name": "ST21 color", "on": True, "cooldown": "1.5", "repeat": "once when it starts", "max_times": "0", "only": "",
+                "trigger": {"type": "color", "color": "#33CC66", "area": [x, y + 80, x + w, y + h - 60], "tolerance": 8},
+                "actions": [{"type": "key", "key": "x", "hold": "20"}]}
+        setup("detector", {"rules": [rule]})
+        focus_target()
+        mark = target.mark()
+        tap(keyboard.Key.f11)
+        on = wait_js(window, "bat.tools.detector.running", 3)
+        time.sleep(0.5)
+        target.send("color #33CC66")
+        time.sleep(0.8)
+        first = len(keys_since(mark, "x"))
+        target.send("color #3366CC")             # away ...
+        time.sleep(0.35)
+        target.send("color #33CC66")             # ... and back while it still cools down
+        time.sleep(2.2)
+        both = len(keys_since(mark, "x"))
+        check("Detector: a color that comes back during the cooldown is not missed", on and first == 1 and both == 2,
+              f"first {first}, then {both} (1, then 2 is right) | {status('detector')}")
+        # a change while it runs, and "only while this window is in front"
+        target.send("color #3366CC")
+        time.sleep(0.6)
+        setup("detector", {"rules": [dict(rule, only=TITLE, cooldown="0")]})
+        click_on('[data-page="detector"].page h1')              # AutoKit itself is in front now
+        mark = target.mark()
+        target.send("color #33CC66")
+        time.sleep(1.0)
+        quiet = len(keys_since(mark, "x"))
+        seen = len(js(window, "[...document.querySelectorAll('[data-page=\"detector\"] .det-log .log-row.fired')].map(e => e.textContent)") or [])
+        target.send("color #3366CC")
+        focus_target()
+        time.sleep(0.6)
+        mark = target.mark()
+        target.send("color #33CC66")
+        time.sleep(1.0)
+        now = len(keys_since(mark, "x"))
+        check("Detector: \"Only while this window is in front\" (changed while it runs)", quiet == 0 and now == 1,
+              f"another window in front: {quiet} keys; the target in front: {now} keys | fired {seen} times before")
+        tap(keyboard.Key.f11)
+        wait_js(window, "!bat.tools.detector.running", 3)
+        # the Test button: AutoKit steps aside, looks, and answers
+        js(window, "bat.pages.detector.open = bat.pages.detector.rules[0].id; bat.pages.detector.render()")
+        time.sleep(0.3)
+        js(window, "document.querySelector('[data-page=\"detector\"] .det-test button').click()")
+        sel = "document.querySelector('[data-page=\"detector\"] .det-test-text').textContent"
+        ok = wait_js(window, sel + ".includes('would fire now')", 8)
+        time.sleep(2.6)
+        check("Detector > Test: it says what it sees right now (the green target)", ok and not _user32().IsIconic(ctypes_ptr(ctl.window_hwnd)),
+              js(window, sel))
+        target.send("color #3366CC")
+        setup("detector", {"rules": []})
+    part("the Detector in 2.1", detector)
+
+    # -- Screen Finder: the smooth mouse, with Windows' own pointer speed-up
+    def smooth():
+        if not js(window, "bat.data.finder_libs"):
+            return info("Smooth mouse", "skipped: opencv-python, numpy and mss are not installed")
+        x, y, w, h = target.rect
+        good, text = 0, []
+        for i, start in enumerate(((x - 420, y - 260), (x - 90, y + 40), (x + w // 2, y - 330))):
+            setup("screenfinder", {"mode": "A pixel color", "color": "#3366CC", "tolerance": "8", "area_mode": "Custom area",
+                                   "area": [str(x), str(y), str(x + w), str(y + h - 30)], "gap": "100", "minimize": True, "stop_after": True,
+                                   "actions": [{"kind": "Left click on spot", "value": ""}], "move_mode": "Smooth",
+                                   "speed": ("1500", "3000", "9000")[i], "hold": "0"})
+            ms.position = (max(5, start[0]), max(5, start[1]))
+            time.sleep(0.3)
+            mark = target.mark()
+            tap(keyboard.Key.f3)
+            wait_js(window, "bat.tools.screenfinder.running", 2)
+            wait_js(window, "!bat.tools.screenfinder.running", 10)
+            time.sleep(0.5)
+            downs = target.since(mark, "down")
+            good += status("screenfinder").startswith("Finished") and len(downs) == 1
+            text.append(f"{status('screenfinder')[:60]} ({len(downs)} clicks)")
+        check("Screen Finder > Smooth: it reaches the target at 1500, 3000 and 9000 pixels a second", good == 3, " | ".join(text))
+    part("the smooth mouse", smooth)
+
+    # -- macro blocks, with the real mouse
+    def blocks():
+        js(window, "bat.show('macro'); bat.pages.macro.apply({code: '', repeat: 'Once', test: false}, true); bat.pages.macro.logEl.replaceChildren()")
+        time.sleep(0.4)
+        click_on('.macro-view button[data-v="Blocks"]')
+        opened = wait_js(window, "!document.querySelector('.bk-wrap').hidden", 2)
+        item = lambda name: js(window, "(n => { const e = [...document.querySelectorAll('.bk-item')].find(x => x.textContent === n); "      # noqa: E731
+                                       "e.id = 'st21'; document.querySelectorAll('#st21').forEach(x => { if (x !== e) x.removeAttribute('id'); }); "
+                                       f"e.scrollIntoView({{block: 'center'}}); return true; }})({json.dumps(name)})")
+        item("Write in the log")
+        click_on("#st21")
+        one = code_now()
+        item("Repeat")
+        time.sleep(0.2)
+        a, space = screen_point(window, "#st21"), screen_point(window, ".bk-space", 0.3, 0.7)
+        drag(a, space)
+        two = code_now()
+        a, hole = screen_point(window, ".bk-tree > .bk .bk-say"), screen_point(window, ".bk-empty", 0.5, 0.5)
+        if a and hole:
+            drag(a, hole)
+        three = code_now()
+        check("Macro blocks: a real click adds a block, a real drag adds one, a real drag puts one into the other",
+              opened and one == 'Log("Hello")' and two == 'Log("Hello")\nrepeat 10:\nend' and three == 'repeat 10:\n    Log("Hello")\nend',
+              f"{one!r} -> {two!r} -> {three!r}")
+        shot("blocks")
+        time.sleep(0.6)
+        focus_target()
+        tap(keyboard.Key.f4)
+        wait_js(window, "bat.tools.macro.running", 2)
+        wait_js(window, "!bat.tools.macro.running", 5)
+        time.sleep(0.4)
+        log = js(window, "[...document.querySelectorAll('[data-page=\"macro\"] .panel.log .log-row:not(.sep)')].map(r => r.lastChild.textContent)") or []
+        check("... F4 runs the blocks (Hello, 10 times)", log == ["Hello"] * 10, f"{len(log)} lines | {status('macro')}")
+        click_on('.macro-view button[data-v="Code"]')
+        check("... and Code shows the same macro", code_now() == three and not js(window, "document.querySelector('.editor').hidden"), repr(code_now()))
+    part("macro blocks", blocks)
+
+    # -- several macros: each one has its own hotkey
+    def tabs():
+        first = js(window, "bat.pages.macro.macros.current")
+        js(window, "bat.pages.macro.newMacro('Log(\"second macro\")', 'Self-test 2')")
+        wait_js(window, "bat.pages.macro.macros.list.length === 2", 3)
+        second = js(window, "bat.pages.macro.macros.current")
+        r = ctl.loop.call(ctl.hotkey_set, f"macro:{second}", "ctrl+f12")
+        js(window, f"bat.pages.macro.openMacro({json.dumps(first)}); bat.pages.macro.logEl.replaceChildren()")
+        time.sleep(0.6)
+        focus_target()
+        kb.press(keyboard.Key.ctrl)
+        time.sleep(0.05)
+        tap(keyboard.Key.f12)
+        kb.release(keyboard.Key.ctrl)
+        ok = wait_js(window, "document.querySelector('[data-page=\"macro\"] .panel.log').textContent.includes('second macro')", 4)
+        names = js(window, "bat.pages.macro.macros.list.map(m => m.name)")
+        check("Several macros: Ctrl+F12 (its own hotkey) runs the second macro while the first one is open", r.get("ok") and ok, f"{names} | {r}")
+        js(window, f"bat.call('macro_delete', {json.dumps(second)}).then(r => {{ bat.pages.macro.macros = r.macros; bat.pages.macro.renderTabs(); }})")
+        time.sleep(0.5)
+        check("... after Delete its hotkey is free again", ctl.reserved_owner("ctrl+f12") is None, str(ctl.reserved_owner("ctrl+f12")))
+    part("several macros", tabs)
+
+    # -- AFK mode: only while the chosen window is in front
+    def afk():
+        setup("autopress", {"keys": [{"key": "x", "hold": "20", "wait": "20"}], "together": False, "type": "Single", "interval": ["0", "0", "0", "100"],
+                            "mode": "Toggle", "rules": forever, "afk": {"on": True, "window": TITLE, "awake": True, "tell": False}})
+        focus_target()
+        mark = target.mark()
+        tap(keyboard.Key.f7)
+        wait_js(window, "bat.tools.autopress.running", 2)
+        time.sleep(1.0)
+        n1 = len(keys_since(mark, "x"))
+        click_on('[data-page="autopress"].page h1')                  # AutoKit is in front: it waits
+        time.sleep(0.3)
+        mark = target.mark()
+        time.sleep(1.2)
+        n2, text = len(keys_since(mark, "x")), status("autopress")
+        focus_target()
+        mark = target.mark()
+        time.sleep(1.0)
+        n3 = len(keys_since(mark, "x"))
+        tap(keyboard.Key.esc)
+        off = wait_js(window, "!bat.tools.autopress.running", 2)
+        check("AFK mode: it works only while the chosen window is in front, and waits meanwhile", n1 >= 4 and n2 == 0 and n3 >= 4 and off,
+              f"in front: {n1} keys | behind: {n2} ({text}) | in front again: {n3} | stopped {off}")
+        setup("autopress", {"afk": {"on": False, "window": "", "awake": True, "tell": True}})
+    part("AFK mode", afk)
+
+    # -- how long YOU were away: AutoKit's own keys do not count
+    def own_input():
+        from core.activity import Activity
+        act = Activity(ctl.hotkeys)
+        setup("autopress", {"keys": [{"key": "x", "hold": "20", "wait": "20"}], "together": False, "type": "Single", "interval": ["0", "0", "0", "100"],
+                            "mode": "Toggle", "rules": times(20)})
+        focus_target()
+        act.idle()
+        tap(keyboard.Key.f7)
+        wait_js(window, "bat.tools.autopress.running", 2)
+        time.sleep(1.6)
+        mine, every = act.idle(), act.idle_for_windows()
+        wait_js(window, "!bat.tools.autopress.running", 5)
+        check("\"You are away\" does not count AutoKit's own keys", mine >= 1.2 and every < 0.6,
+              f"you: {mine:.1f} s without input | for Windows: {every:.1f} s")
+    part("your own input", own_input)
+
+    # -- a game on the list: no tool starts while it is in front
+    def games():
+        js(window, "bat.call('games_set', ['AutoKit self-test target'])")
+        setup("autopress", {"keys": [{"key": "x", "hold": "20", "wait": "20"}], "rules": times(3)})
+        time.sleep(0.3)
+        focus_target()
+        mark = target.mark()
+        tap(keyboard.Key.f7)
+        time.sleep(0.8)
+        n = len(keys_since(mark, "x"))
+        started = js(window, "bat.tools.autopress.running")
+        js(window, "bat.call('games_set', [])")
+        time.sleep(0.2)
+        tap(keyboard.Key.f7)
+        wait_js(window, "bat.tools.autopress.running", 2)
+        wait_js(window, "!bat.tools.autopress.running", 4)
+        time.sleep(0.3)
+        check("Games where AutoKit stays off: nothing starts while one is in front; without the list it does",
+              n == 0 and not started and len(keys_since(mark, "x")) == 3, f"on the list: {n} keys | off the list: {len(keys_since(mark, 'x'))} keys")
+    part("the games list", games)
+
+    # -- Share and Import, the chart
+    def share():
+        data = {"code": 'Press("win+r")\nLog("shared")', "repeat": "Loop", "count": "3"}
+        r = js(window, "bat.call('profile_share', 'macro', 'Self-test share', " + json.dumps(data) + ")") or {}
+        look = js(window, "bat.call('share_look', " + json.dumps(r.get("text", "")) + ")") or {}
+        back = js(window, "bat.call('share_add', " + json.dumps(r.get("text", "")) + ")") or {}
+        loaded = js(window, "bat.call('profile_load', 'macro', " + json.dumps(back.get("name", "")) + ")") or {}
+        js(window, "bat.call('profile_delete', 'macro', " + json.dumps(back.get("name", "")) + ")")
+        check("Share and Import: one file, what it can do is told first, and the same macro comes back",
+              r.get("ok") and r.get("filename") == "Self-test share.autokit" and any("Windows key" in w for w in look.get("warn", []))
+              and loaded.get("code") == data["code"], f"{r.get('inside')} | {look.get('does')} | {look.get('warn')}")
+        js(window, "bat.show('home')")
+        time.sleep(0.4)
+        bar = js(window, "(() => { const c = document.querySelector('.dc-col:last-child i'); return c ? c.getBoundingClientRect().height : 0 })()")
+        check("Home > The last 31 days: today has its column", bar and bar >= 1.5, f"{bar} pixels | {js(window, 'bat.pages.home.chart.sum.textContent')}")
+        shot("home_chart")
+    part("Share, Import and the chart", share)
+
+    # -- the microphone (only how loud it is right now: nothing is kept)
+    def microphone():
+        from core import sound
+        mic = None
+        try:
+            mic, t0 = sound.MicMeter(), time.perf_counter()
+            while mic._stream.total < sound.RATE // 2 and time.perf_counter() - t0 < 4:       # (a Bluetooth headset needs a moment)
+                time.sleep(0.05)
+                mic.peak()
+            took = time.perf_counter() - t0
+            check("Detector: the microphone can be heard", mic._stream.total >= sound.RATE // 2, f"half a second of sound after {took:.1f} s", warn=True)
+        except sound.SoundError as exc:
+            if "no microphone" in str(exc) or str(exc) == sound.NEEDS_SOUNDCARD:
+                info("Detector: the microphone", str(exc))
+            else:
+                check("Detector: the microphone can be heard", False, str(exc), warn=True)
+        finally:
+            if mic is not None:
+                mic.close()
+    part("the microphone", microphone)
+
+    # -- a file is saved with Windows' own "Save as" window, and a text box has its right-click menu (pywebview)
+    def save_as():
+        if window.mode != "pywebview":
+            return
+        place = Path(tempfile.mkdtemp(prefix="bat_selftest_save_")) / "language.txt"
+        js(window, "bat.show('macro')")
+        time.sleep(0.4)
+        click_on('[data-page="macro"].page h1')               # AutoKit is in front: so the new window comes in front too
+        js(window, "saveLanguageFile(); 0")
+        end = time.perf_counter() + 6
+        while time.perf_counter() < end and not _save_window():
+            time.sleep(0.1)
+        shown = _save_window()
+        time.sleep(0.6)
+        if shown:
+            kb.press(keyboard.Key.ctrl); kb.press("a"); kb.release("a"); kb.release(keyboard.Key.ctrl)
+            time.sleep(0.1)
+            from core import winutil
+            old = winutil.get_clipboard()
+            winutil.set_clipboard(str(place))                 # (pasted: the same in every keyboard language)
+            kb.press(keyboard.Key.ctrl); kb.press(keyboard.KeyCode.from_vk(0x56)); kb.release(keyboard.KeyCode.from_vk(0x56)); kb.release(keyboard.Key.ctrl)
+            time.sleep(0.3)
+            if _save_window():
+                tap(keyboard.Key.enter)
+            winutil.set_clipboard(old or "")
+        end = time.perf_counter() + 5
+        while time.perf_counter() < end and not place.is_file():
+            time.sleep(0.1)
+        size = place.stat().st_size if place.is_file() else 0
+        _close_save_windows()
+        time.sleep(0.4)
+        check("a file is saved with the real \"Save as\" window (Macro > Language .txt)", shown and size > 10000, f"window shown: {shown} | {size:,} bytes")
+        shutil.rmtree(place.parent, ignore_errors=True)
+        js(window, "bat.show('macro'); bat.pages.macro.apply({code: 'Log(1)', repeat: 'Once', test: false}, true)")
+        time.sleep(0.5)
+        spot = click_on('[data-page="macro"] .ed-scroll', 0.4, 0.6)
+        ms.click(mouse.Button.right)
+        time.sleep(0.7)
+        menu = whose((spot[0] + 14, spot[1] + 14)) if spot else ""
+        tap(keyboard.Key.esc)
+        time.sleep(0.3)
+        check("a right click in the code has the menu of Windows (Cut, Copy, Paste)", menu == "helper", f"there is: {menu}")
+    part("saving a file", save_as)
+
+    # -- AutoKit as you start it (its own process, with empty settings): it opens, and its X closes it
+    def whole_app():
+        if sys.platform != "win32":
+            return
+        import subprocess
+        from core import winutil
+        folder = tempfile.mkdtemp(prefix="bat_selftest_app_")
+        code = (f"import sys, pathlib; sys.path.insert(0, {str(HERE)!r}); from core import paths; paths._data_dir = pathlib.Path({folder!r}); "
+                "import main_web; sys.exit(main_web.main())")
+        before = set(winutil.autokit_windows())
+        app = subprocess.Popen([sys.executable, "-c", code], cwd=str(HERE), creationflags=0x08000000)
+        try:
+            hwnd, end = None, time.perf_counter() + 25
+            while time.perf_counter() < end and hwnd is None:
+                time.sleep(0.2)
+                hwnd = next((h for h in winutil.autokit_windows() if h not in before), None)
+            time.sleep(3.0)
+            opened = hwnd is not None and app.poll() is None
+            t0 = time.perf_counter()
+            if hwnd:
+                _user32().PostMessageW(ctypes_ptr(hwnd), 0x0010, 0, 0)          # WM_CLOSE: what its X does
+            try:
+                ended = app.wait(12)
+            except subprocess.TimeoutExpired:
+                ended = None
+            took = time.perf_counter() - t0
+            log = Path(folder) / "logs" / "app.log"
+            errors = [x for x in (log.read_text(encoding="utf-8").splitlines() if log.is_file() else []) if " ERROR " in x]
+            check("AutoKit as you start it: it opens, and its X closes it", opened and ended == 0 and took < 8 and not errors,
+                  f"opened {opened} | " + (f"closed after {took:.1f} s" if ended is not None else "it did NOT close within 12 s") + f" | errors in its log: {errors[:2]}")
+        finally:
+            if app.poll() is None:
+                app.kill()
+            time.sleep(0.5)
+            shutil.rmtree(folder, ignore_errors=True)
+    part("AutoKit itself", whole_app)
+
+    # -- is there a newer version? (needs the internet)
+    def version():
+        from core import paths
+        from webapp import update
+        try:
+            latest = update.fetch()
+            info("the newest version on GitHub", f"{latest} (this one: {paths.VERSION}) | a note would show: {update.newer(latest, paths.VERSION)}")
+        except Exception as exc:
+            info("the newest version on GitHub", f"could not be read: {type(exc).__name__}: {exc}")
+    part("the newest version", version)
 
 
 def ctypes_ptr(value):

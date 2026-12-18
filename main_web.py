@@ -12,14 +12,15 @@ T0 = time.perf_counter()  # for the start-up time
 
 REQUIRED = (("pynput", "pynput"), ("PIL", "pillow"))
 TITLE = "AutoKit"
+EMPTY = "#0C111B"          # the window before its page is there (no theme has this color on its left side)
 
 
 def show_error(title: str, message: str) -> None:
     print(f"{title}\n\n{message}", file=sys.stderr)
     if sys.platform == "win32":
         try:
-            import ctypes
-            ctypes.windll.user32.MessageBoxW(None, message, title, 0x10)
+            from core.winapi import windll
+            windll.user32.MessageBoxW(None, message, title, 0x10)
         except Exception:
             pass
 
@@ -34,14 +35,27 @@ def setup_logging() -> None:
     logging.basicConfig(level=logging.INFO, handlers=[handler])
 
 
-def find_own_window(any_process: bool = False):
+def ask_yes_no(message: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    from core.winapi import windll
+    return windll.user32.MessageBoxW(None, message, TITLE, 0x34) == 6      # Yes / No, a warning sign
+
+
+def find_own_window(any_process: bool = False, but=()):
     """The handle of our window (so the tools never click on it). In Edge app mode the
-    window belongs to Edge, so any process is accepted there."""
+    window belongs to Edge: there it is the window with our title that a browser shows. (A
+    File Explorer window of a folder called AutoKit has the same title.) `but`: windows that
+    were there before we opened ours (another version of AutoKit)."""
     if sys.platform != "win32":
         return None
+    if any_process:
+        from core import winutil
+        return next((h for h in winutil.autokit_windows() if h not in but), None)
     import ctypes
     from ctypes import wintypes
-    user32 = ctypes.windll.user32
+    from core.winapi import windll
+    user32 = windll.user32
     found = []
     pid = os.getpid()
 
@@ -49,7 +63,7 @@ def find_own_window(any_process: bool = False):
     def visit(hwnd, _lparam):
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if (any_process or owner.value == pid) and user32.IsWindowVisible(hwnd):
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
             buf = ctypes.create_unicode_buffer(256)
             user32.GetWindowTextW(hwnd, buf, 256)
             if buf.value == TITLE:
@@ -99,18 +113,20 @@ def choose_mode(log) -> str:
     return "webview"
 
 
-def run_edge(ctl, pusher, log) -> int:
+def run_edge(ctl, pusher, log, one) -> int:
     """The window in Microsoft Edge's app mode, talking to Python over a private local
     connection (webapp/server.py)."""
     from core import paths
     from webapp.bridge import Api
     from webapp.server import LocalServer, open_app_window
     gone = threading.Event()
+    from core import winutil
     server = LocalServer(Api(ctl), pusher, on_gone=gone.set)
     server.start()
-    state = WindowState(ctl)
+    place = WindowPlace(ctl, "window_edge")
+    others = winutil.autokit_windows()          # (an AutoKit with other data, or an older version)
     try:
-        open_app_window(server.url, paths.sub_dir("edge"), (state.geo[0], state.geo[1]))
+        open_app_window(server.url, paths.sub_dir("edge"), place.edge_args())
     except Exception as exc:
         log.exception("Edge could not start")
         show_error("The window could not open",
@@ -120,21 +136,28 @@ def run_edge(ctl, pusher, log) -> int:
         show_error("The window did not open", "Edge did not open the page within 30 seconds.\n\n"
                    "Try again; if it keeps happening, details are in data/logs/app.log")
         return 1
+    hwnd = None
     for _ in range(40):  # find our window (to never click on it)
-        hwnd = find_own_window(any_process=True)
+        hwnd = find_own_window(any_process=True, but=others)
         if hwnd:
             ctl.inputs.set_own_window(hwnd)
             ctl.set_window(hwnd)
+            one.window_is(hwnd)
+            place.put(hwnd)
             show_as_autokit(hwnd, log)
             break
         time.sleep(0.1)
     ctl.loop.call(ctl.start_hotkeys)
+    ctl.loop.call(ctl.updates.start)         # (a few seconds later: is there a newer AutoKit?)
     log.info("Edge app window shown after %.0f ms", (time.perf_counter() - T0) * 1000)
+    if others:
+        ctl.toast("Another AutoKit is open too. Both react to the same hotkeys: close one of them.", "warn", 12000)
     try:
         while not gone.wait(0.5):
-            pass
+            place.follow()
     except KeyboardInterrupt:
         pass
+    place.save()
     try:
         ctl.loop.call(ctl.shutdown, timeout=5)
     finally:
@@ -144,26 +167,190 @@ def run_edge(ctl, pusher, log) -> int:
     return 0
 
 
-class WindowState:
-    """Remembers where the window was (saved as window_web.* in the settings)."""
+class WindowPlace:
+    """Where our window is, for the next start (settings: window_edge, or window_web when
+    pywebview draws it). Everything is in real pixels; Edge and pywebview count in Windows'
+    scaled ones (125% ...)."""
+    SIZE = (1180, 780)            # the first time (scaled pixels)
 
-    def __init__(self, ctl):
-        self.ctl = ctl
-        s = ctl.settings
-        self.geo = [s.get("window_web." + k) for k in ("w", "h", "x", "y")]
-        if not all(isinstance(v, int) for v in self.geo) or self.geo[0] < 600 or self.geo[1] < 400:
-            self.geo = [1180, 780, None, None]
-        self.maximized = bool(s.get("window_web.maximized", False))
+    def __init__(self, ctl, key: str):
+        self.ctl, self.key = ctl, key
+        saved = ctl.settings.get(key)
+        saved = saved if isinstance(saved, dict) else {}
+        rect, scale = saved.get("rect"), saved.get("scale")
+        if rect is None and all(isinstance(saved.get(k), int) for k in "whxy"):      # from V2
+            rect = [saved["x"], saved["y"], saved["x"] + saved["w"], saved["y"] + saved["h"]]
+        good = (isinstance(rect, list) and len(rect) == 4 and all(isinstance(v, int) for v in rect)
+                and 400 <= rect[2] - rect[0] <= 20_000 and 300 <= rect[3] - rect[1] <= 20_000 and self._on_screen(rect))
+        self.rect = rect if good else None
+        self.scale = scale if isinstance(scale, (int, float)) and 0.5 <= scale <= 5 else 1.0
+        self.maximized = bool(saved.get("maximized"))
+        self.hwnd = None
+        self._saved = (self.rect, self.maximized)
+        self._seen = None
+
+    @staticmethod
+    def _on_screen(rect) -> bool:
+        """Can its title bar be seen on one of the screens (one may be unplugged now)?"""
+        from core import display
+        return any(min(rect[2], s["right"]) - max(rect[0], s["left"]) >= 150 and s["top"] - 10 <= rect[1] <= s["bottom"] - 60
+                   for s in display.monitors())
+
+    def scaled(self) -> tuple:
+        """(width, height, x, y) in scaled pixels: about the right size and place at once, so the
+        window does not jump. x and y are None the first time."""
+        if self.rect is None:
+            return (*self.SIZE, None, None)
+        left, top, right, bottom = (int(round(v / self.scale)) for v in self.rect)
+        return right - left, bottom - top, left, top
+
+    def edge_args(self) -> list:
+        w, h, x, y = self.scaled()
+        return [f"--window-size={w},{h}"] + ([f"--window-position={x},{y}"] if x is not None else []) + \
+            (["--start-maximized"] if self.maximized else [])
+
+    def put(self, hwnd) -> None:
+        """The window is there: exactly where it was."""
+        from webapp import desktop
+        self.hwnd = hwnd
+        now = desktop.placement(hwnd)
+        if self.rect is not None and now is not None and not (now["maximized"] or now["minimized"] or self.maximized) \
+                and now["rect"] != self.rect:
+            desktop.move_window(hwnd, self.rect)
+
+    def follow(self) -> None:
+        """Twice a second: you moved or sized it? It is saved when it is still again."""
+        from webapp import desktop
+        now = desktop.placement(self.hwnd)
+        if now is None or now["minimized"]:
+            return
+        if not now["maximized"]:
+            self.rect, self.scale = now["rect"], desktop.window_scale(self.hwnd)
+        self.maximized = now["maximized"]
+        state = (self.rect, self.maximized)
+        if state != self._saved and state == self._seen:
+            self.save()
+        self._seen = state
 
     def save(self) -> None:
-        w, h, x, y = self.geo
-        def write():
-            s = self.ctl.settings
-            for key, value in (("w", w), ("h", h), ("x", x), ("y", y)):
-                if isinstance(value, int):
-                    s.set("window_web." + key, value)
-            s.set("window_web.maximized", self.maximized)
-        self.ctl.loop.call(write)
+        if self.rect is not None and (self.rect, self.maximized) != self._saved:
+            self._saved = (self.rect, self.maximized)
+            value = {"rect": list(self.rect), "scale": self.scale, "maximized": self.maximized}
+            self.ctl.loop.after(0, self.ctl.settings.set, self.key, value)       # (never waits: see on_closing)
+
+
+def browser_part(window):
+    """The part of pywebview's window that shows the page."""
+    return next(c for c in window.native.Controls if c.GetType().Name == "WebView2")
+
+
+def text_menus(window, log) -> None:
+    """A right click in a text box has its menu (Cut, Copy, Paste), like everywhere in Windows.
+    (pywebview switches it off. Outside of text boxes the page itself keeps it off.)"""
+    try:
+        from System import Action
+        part = browser_part(window)
+
+        def on():
+            part.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+        window.native.Invoke(Action(on))
+    except Exception:
+        log.debug("No menu in text boxes", exc_info=True)
+
+
+class PageWaker:
+    """Now and then the window of pywebview comes back from the taskbar without its page: the page
+    goes on, but its picture is not on the screen (or it sleeps), and the window is black. This
+    looks at it whenever the window comes back, and repairs it."""
+
+    def __init__(self, window, place, log):
+        self.window, self.place, self.log = window, place, log
+        self._look = threading.Event()
+        for name in ("restored", "maximized"):
+            event = getattr(window.events, name, None)
+            if event is not None:
+                event.__iadd__(self.back)
+        self._thread = threading.Thread(target=self._run, name="page-waker", daemon=True)
+        self._thread.start()
+
+    def back(self) -> None:
+        """The window is back, or in front again."""
+        self._look.set()
+
+    def _run(self) -> None:
+        while True:
+            self._look.wait()
+            self._look.clear()
+            try:
+                self.check()
+            except Exception:
+                self.log.debug("Could not look at the page", exc_info=True)
+
+    def check(self) -> bool:
+        """True when the page is on the screen (perhaps after a repair)."""
+        time.sleep(0.35)                     # (Windows shows the window coming back for a moment)
+        for repair in (self._nudge, self._switch, self._nudge, None):
+            if self._hidden() or (self._seen() and self._draws()):
+                return True
+            if repair is None:
+                break
+            self.log.info("The window is back but its page is not: repairing it (%s)", repair.__name__.strip("_"))
+            repair()
+            time.sleep(0.15)
+        self.log.warning("The page does not come back")
+        return False
+
+    def _hidden(self) -> bool:
+        """Minimized (again): it may sleep."""
+        from webapp import desktop
+        now = desktop.placement(self.place.hwnd)
+        return now is None or now["minimized"]
+
+    def _seen(self) -> bool:
+        """Is there more on the screen than the color of the empty window? (On its left side, where
+        the page never has this color. Where another window is over it, nobody can tell.)"""
+        from core import display, inputs
+        from webapp import desktop
+        hwnd, empty = self.place.hwnd, False
+        left, top, _right, bottom = desktop.inside(hwnd)
+        for part in (0.3, 0.5, 0.7):
+            x, y = left + 6, int(top + (bottom - top) * part)
+            if inputs.root_window_at(x, y) != hwnd:
+                continue
+            if "#%02X%02X%02X" % display.get_pixel(x, y) != EMPTY:
+                return True
+            empty = True
+        return not empty
+
+    def _draws(self) -> bool:
+        """Does the page get a frame to draw within a quarter of a second?"""
+        self.window.evaluate_js("window.__drew = 0; requestAnimationFrame(() => { window.__drew = 1; }); 0")
+        end = time.perf_counter() + 0.25
+        while time.perf_counter() < end:
+            time.sleep(0.03)
+            if self.window.evaluate_js("window.__drew"):
+                return True
+        return False
+
+    def _nudge(self) -> None:
+        """One pixel bigger and back."""
+        from webapp import desktop
+        left, top, right, bottom = desktop.placement(self.place.hwnd)["rect"]
+        for more in (1, 0):
+            desktop.move_window(self.place.hwnd, [left, top, right + more, bottom])
+            time.sleep(0.05)
+
+    def _switch(self) -> None:
+        """The browser part gets its place in the window again, and is hidden and shown once, on the
+        window's own thread."""
+        from System import Action
+        form, part = self.window.native, browser_part(self.window)
+
+        def off_and_on():
+            form.PerformLayout()
+            part.Visible = False
+            part.Visible = True
+        form.Invoke(Action(off_and_on))
 
 
 def main() -> int:
@@ -185,6 +372,11 @@ def main() -> int:
     from core import display
     display.enable_dpi_awareness()
 
+    from webapp.instance import only_one
+    one = only_one(ask_yes_no)
+    if one is None:
+        return 0                      # it is open already: its window is in front now
+
     from webapp.bridge import Api, Pusher
     from webapp.controller import AppController
 
@@ -193,25 +385,32 @@ def main() -> int:
     ctl = AppController(pusher, T0)
     ctl.start()
     if mode == "edge":
-        return run_edge(ctl, pusher, log)
+        return run_edge(ctl, pusher, log, one)
     import webview
-    state = WindowState(ctl)
+    place = WindowPlace(ctl, "window_web")
     closing = {"ready": False, "asked": False}
+    gone = threading.Event()
 
     class WindowApi(Api):
         def close_now(self):
             """The page saved everything: close for real."""
-            closing["ready"] = True
-            threading.Thread(target=window.destroy, daemon=True).start()
+            close_for_real()
             return True
+
+    def close_for_real():
+        if not closing["ready"]:
+            closing["ready"] = True
+            pusher.disconnect()                  # (nothing is sent to a window that is gone)
+            threading.Thread(target=window.destroy, daemon=True).start()
 
     api = WindowApi(ctl)
     from core import paths
     index = str(paths.RES_DIR / "webui" / "index.html")
-    w, h, x, y = state.geo
+    w, h, x, y = place.scaled()
     window = webview.create_window(
         TITLE, url=index, js_api=api, width=w, height=h, x=x, y=y, min_size=(900, 600),
-        background_color="#0C111B", maximized=state.maximized, text_select=True)
+        background_color=EMPTY, maximized=place.maximized, text_select=True)
+    waker = PageWaker(window, place, log)
 
     def send(js: str) -> None:
         runner = getattr(window, "run_js", None) or window.evaluate_js
@@ -219,52 +418,56 @@ def main() -> int:
 
     def on_loaded():
         pusher.connect(send)
+        text_menus(window, log)
 
     def on_shown():
         hwnd = find_own_window()
         if hwnd:
             ctl.inputs.set_own_window(hwnd)
             ctl.set_window(hwnd)
+            one.window_is(hwnd)
+            place.put(hwnd)
             show_as_autokit(hwnd, log)
         ctl.loop.call(ctl.start_hotkeys)
+        ctl.loop.call(ctl.updates.start)         # (a few seconds later: is there a newer AutoKit?)
         log.info("Window shown after %.0f ms", (time.perf_counter() - T0) * 1000)
+        if hwnd:
+            threading.Thread(target=follow, args=(hwnd,), name="window-place", daemon=True).start()
 
-    def on_resized(width, height):
-        if not state.maximized:
-            state.geo[0], state.geo[1] = int(width), int(height)
-
-    def on_moved(x, y):
-        if not state.maximized and x > -10000:
-            state.geo[2], state.geo[3] = int(x), int(y)
-
-    def on_maximized():
-        state.maximized = True
-
-    def on_restored():
-        state.maximized = False
+    def follow(hwnd):
+        """Twice a second: where is the window, and did it come to the front?"""
+        from webapp import desktop
+        was_front = True
+        while not gone.wait(0.5):
+            place.follow()
+            front = desktop.in_front(hwnd)
+            if front and not was_front:
+                waker.back()
+            was_front = front
 
     def on_closing():
+        """Never waits: it runs on the window's own thread, and the page needs that thread to answer."""
         if closing["ready"]:
             return True
-        state.save()
         if not closing["asked"]:
-            # let the page save the code you typed in the last moment, then close
             closing["asked"] = True
-            try:
-                send("window.bat && bat.prepareClose()")
-            except Exception:
-                closing["ready"] = True
-                return True
-
-            def fallback():  # the page did not answer: close anyway
-                time.sleep(1.5)
-                if not closing["ready"]:
-                    closing["ready"] = True
-                    window.destroy()
-            threading.Thread(target=fallback, daemon=True).start()
+            threading.Thread(target=ask_page, daemon=True).start()
+            later = threading.Timer(1.5, close_for_real)       # the page did not answer: close anyway
+            later.daemon = True
+            later.start()
         return False
 
+    def ask_page():
+        """Let the page save the code you typed in the last moment, then it closes."""
+        place.follow()
+        place.save()
+        try:
+            send("window.bat && bat.prepareClose()")
+        except Exception:
+            close_for_real()
+
     def on_closed():
+        gone.set()
         try:
             ctl.loop.call(ctl.shutdown, timeout=5)
         finally:
@@ -276,10 +479,6 @@ def main() -> int:
     ev.shown += on_shown
     ev.closing += on_closing
     ev.closed += on_closed
-    for name, handler in (("resized", on_resized), ("moved", on_moved),
-                          ("maximized", on_maximized), ("restored", on_restored)):
-        if hasattr(ev, name):
-            getattr(ev, name).__iadd__(handler)
 
     try:
         webview.start(gui="edgechromium" if sys.platform == "win32" else None, debug=False)
@@ -325,7 +524,8 @@ def _std_handles() -> None:
         return
     import ctypes
     import msvcrt
-    k32 = ctypes.windll.kernel32
+    from core.winapi import windll
+    k32 = windll.kernel32
     k32.GetStdHandle.restype = ctypes.c_void_p
     for name, which, flags, mode in (("stdin", -10, os.O_RDONLY, "r"), ("stdout", -11, os.O_WRONLY, "w"),
                                      ("stderr", -12, os.O_WRONLY, "w")):

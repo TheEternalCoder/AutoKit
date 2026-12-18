@@ -98,7 +98,7 @@ class ScreenFinderPage extends FormPage {
     this.areaMode = seg(["Whole screen", "Custom area"], "Whole screen");
     const pickArea = el('<button class="btn">Select area on screen</button>');
     pickArea.onclick = () => bat.call("overlay_pick", this.id, "area", "area");
-    this.area = ["Left", "Top", "Right", "Bottom"].map(() => n("0", 0, 20000, "", 72));
+    this.area = ["Left", "Top", "Right", "Bottom"].map(() => n("0", -20000, 20000, "", 72));   // (a screen on the left of the main one has negative positions)
     const grid = el('<div class="area-grid"></div>');
     ["Left", "Top", "Right", "Bottom"].forEach((name, i) => grid.append(el(`<span class="dim">${name}</span>`), this.area[i]));
     this.areaBox = el('<div class="stack"></div>');
@@ -125,7 +125,7 @@ class ScreenFinderPage extends FormPage {
     this.touch = n("3", 0, 50, "pixels", 64);
     this.timeout = n("3000", 200, 30000, "ms", 64);
     this.ref = seg(["Screen center", "Mouse position", "Custom X,Y"], "Screen center");
-    this.refX = n("960", 0, 20000, "", 64); this.refY = n("540", 0, 20000, "", 64);
+    this.refX = n("960", -20000, 20000, "", 64); this.refY = n("540", -20000, 20000, "", 64);
     this.refRow = field("", el('<span class="dim">X</span>'), this.refX, el('<span class="dim">Y</span>'), this.refY);
     this.pixelsBox = el('<div class="stack"></div>');
     this.pixelsBox.append(field("Step", this.step), field("Gain", this.gain), field("Touch distance", this.touch), field("Timeout", this.timeout),
@@ -254,9 +254,10 @@ class ScreenInfoPage extends FormPage {
     const scr = bat.data.screen;
     live.append(this.pos, field("", this.swatch, this.colorText),
       hintEl(screens.length ? "Screens: " + screens.join(";  ") : `Screen: ${scr[0]} x ${scr[1]}`),
-      keyLabel(hintEl(""), "Press {pick} to save the position and color, and copy the position."));
-    const saved = card("Saved with " + bat.data.pick_key);
-    keyLabel(saved.querySelector(".card-title span"), "Saved with {pick}");
+      keyLabel(hintEl(""), "Press {pick} to save the position and color, and copy the position.",
+        'Choose a key for "Pick a spot" in Settings > Hotkeys: it saves the position and color.'));
+    const saved = card("Saved");
+    keyLabel(saved.querySelector(".card-title span"), "Saved with {pick}", "Saved");
     this.saved = null;
     this.savedText = el('<div class="dim">Nothing saved yet.</div>');
     const copyPos = el('<button class="btn">Copy position</button>');

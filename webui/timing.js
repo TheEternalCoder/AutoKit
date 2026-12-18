@@ -97,7 +97,7 @@ class TimingPage extends FormPage {
     test.onclick = () => bat.call("timing_cmd", "test_sound", this.tmSound.value);
     this.tmFlash = switchRow("Flash a big message on the screen", true);
     this.tmAction = selectBox(["Nothing", "Start", "Stop", "Start or stop"], "Nothing");
-    this.tmTool = selectBox(["AutoClicker", "AutoPress", "Macro", "Screen Finder"], "AutoClicker");
+    this.tmTool = selectBox(["AutoClicker", "AutoPress", "Macro", "Screen Finder", "Detector"], "AutoClicker");
     this.tmRepeat = numField("1", {lo: 0, hi: 10000, integer: true, width: 64, unit: "times (0 = again and again)"});
     this.tmKeys = el('<div class="hotkeys-row"></div>');
     c.append(el('<div class="time-row"></div>'), this.tmBar, field("", this.tmBtn, reset), field("Time", this.tmH, this.tmM, this.tmS), quick,
@@ -256,9 +256,7 @@ class TimingPage extends FormPage {
     const xy = field("", xf, yf);
     xy.style.display = ov.anchor === "free" ? "" : "none";
     const through = switchRow("Click-through (the mouse goes through it)", ov.click_through !== false, on => { ov.click_through = on; save(); });
-    const win = el('<input class="input" maxlength="60" style="width:200px" placeholder="any window">');
-    win.value = ov.window || "";
-    win.addEventListener("input", () => { ov.window = win.value; save(); });
+    const win = windowField(ov.window || "", v => { ov.window = v; save(); });
     right.append(field("Where", anchor), xy, through, field("Only when this window is in front (part of its title)", win));
     // preview
     this.prev = el('<div class="ov-preview"></div>');
@@ -326,7 +324,8 @@ class TimingPage extends FormPage {
       const text = await bat.call("timing_cmd", "history_text");
       if (!text) return bat.toast("The history is empty.", "info");
       const r = await saveTextFile("Stopwatch history.txt", text);
-      if (r && r.ok) bat.toast("Saved.", "ok");
+      if (r === "saved") bat.toast("The history is saved.", "ok");
+      else if (r === "downloaded") bat.toast("The history is in your Downloads folder.", "ok", 5000);
     };
     const clear = el('<button class="btn btn-sm">Clear</button>');
     clear.onclick = async () => {
@@ -439,7 +438,7 @@ class TimingPage extends FormPage {
   collect() {
     return {timer: {h: this.tmH.get(), m: this.tmM.get(), s: this.tmS.get(), sound: this.tmSound.value, flash: this.tmFlash.get(),
       action: this.tmAction.value, tool: {"AutoClicker": "autoclicker", "AutoPress": "autopress", "Macro": "macro",
-        "Screen Finder": "screenfinder"}[this.tmTool.value], repeat: this.tmRepeat.get()},
+        "Screen Finder": "screenfinder", "Detector": "detector"}[this.tmTool.value], repeat: this.tmRepeat.get()},
       format: "full", overlays: this.overlays.map(o => JSON.parse(JSON.stringify(o)))};
   }
 
@@ -449,7 +448,7 @@ class TimingPage extends FormPage {
     this.tmSound.value = ["None", "Beep", "Chime", "Alarm"].includes(t.sound) ? t.sound : "Chime";
     this.tmFlash.set(t.flash !== false);
     this.tmAction.value = ["Nothing", "Start", "Stop", "Start or stop"].includes(t.action) ? t.action : "Nothing";
-    this.tmTool.value = {autoclicker: "AutoClicker", autopress: "AutoPress", macro: "Macro", screenfinder: "Screen Finder"}[t.tool] || "AutoClicker";
+    this.tmTool.value = {autoclicker: "AutoClicker", autopress: "AutoPress", macro: "Macro", screenfinder: "Screen Finder", detector: "Detector"}[t.tool] || "AutoClicker";
     this.tmRepeat.set(t.repeat ?? "1");
     this.overlays = (Array.isArray(d.overlays) ? d.overlays : []).filter(o => o && o.id).slice(0, 6)
       .map(o => Object.assign({items: [], anchor: "top-right", font: "Consolas", size: 18, color: "#FFFFFF", bg: "#3A3A3A", opacity: 80,

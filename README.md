@@ -36,27 +36,31 @@ AutoKit is free, has no ads, and all of its code is here to read. Both apps were
 
 | App | Result |
 |---|---|
-| AutoKit_V2_App.exe | [2 of 67 flagged it](https://www.virustotal.com/gui/file/12de857dabed310bfd71f795bd61a98be951a1f7b8c1afc90db99defc2f4a3e4) |
+| AutoKit_V2_App.exe (the first one, V2) | [2 of 67 flagged it](https://www.virustotal.com/gui/file/12de857dabed310bfd71f795bd61a98be951a1f7b8c1afc90db99defc2f4a3e4) |
 | AutoKit_V1_Basic_App.exe | [1 of 61 flagged it](https://www.virustotal.com/gui/file/3c65b28c4063d070568b59c80a9cc5dd7219b469feb789aed1bf8bcf443e8453) |
 
-These few warnings are false alarms that are common for Python apps turned into an .exe with PyInstaller. Microsoft's warning is a machine-learning guess (its name ends in "!ml"), and it has been reported to Microsoft. AutoKit only clicks and presses keys when you start one of its tools, and it does not collect or send any of your data.
+These few warnings are false alarms that are common for Python apps turned into an .exe with PyInstaller. Microsoft's warning is a machine-learning guess (its name ends in "!ml"), and it has been reported to Microsoft. AutoKit only clicks and presses keys when you start one of its tools, and it does not collect or send any of your data. Once a day it asks GitHub if there is a newer version (you can turn that off in Settings > About).
 
 ## What AutoKit V2 does
 
 | Tool | What it does | Hotkey |
 |---|---|---|
 | **AutoClicker** | Left, right, middle or both buttons; single, double or triple; at the mouse, at a fixed spot or a list of points; random timing and spot; bursts; hold mode | F6 |
-| **Macro** | Write the steps as simple code, or record them with the mouse and keyboard. 8 ready examples, a test mode, pause and step line by line | F4, record F2 |
+| **Macro** | Drag blocks like in Scratch, write the steps as simple code, or record them with the mouse and keyboard. Several macros in tabs, each with its own hotkey; 8 ready examples, a test mode, pause and step line by line | F4, record F2 |
 | **AutoPress** | Presses up to 20 keys or combos in order, each with its own timing; game mode for games that ignore normal keys | F7 |
 | **Screen Finder** | Finds a picture or a color on the screen, then clicks it, presses a key or moves the mouse there | F3 |
 | **Screen Info** | The mouse position and the color under it, live | F9 copies |
-| **Detector** | "When this happens, do that": a picture, a color, a sound, a window, a key, a time, a program, a new file, the clipboard ... | F11 |
+| **Detector** | "When this happens, do that": a picture, a color, a sound, a window, a key, a time, a program, a new file, the clipboard ... Then it clicks, presses, runs a macro, sends you a Discord message ... | F11 |
 | **Timing** | A stopwatch with laps, a timer, and overlays that stay on top of games | F8 |
 | **Image Library** | The pictures that Screen Finder, the Detector and macros look for | |
 
 **Esc stops everything**, from any window. Every hotkey can be changed in Settings.
-Also: 6 themes and 7 accent colors, a tray icon, stats and recent runs, profiles, a first-run tour, and a
+Also: AFK mode (work only while your game is in front), profiles that you can share as one file, a list of games
+where AutoKit stays off, 6 themes and 7 accent colors, a tray icon, stats with a chart, a first-run tour, and a
 self-test that checks the whole app on your own PC with the real mouse and keyboard.
+
+**New in V2.1.0:** macro blocks, several macros, AFK mode, Share and Import, Discord messages, and 52 fixes.
+The whole list is in [CHANGES.txt](CHANGES.txt).
 
 <p align="center">
   <img src="screenshots/macro.png" width="49%" alt="The Macro page">
@@ -67,9 +71,13 @@ self-test that checks the whole app on your own PC with the real mouse and keybo
   <img src="screenshots/settings.png" width="49%" alt="Settings: themes and hotkeys">
 </p>
 
-### The macro language
+### Macros: blocks or code
 
-Simple enough to read like a list of steps:
+Drag blocks, like in Scratch, or write code. It is the same macro both ways, and you can switch whenever you want.
+
+<p align="center"><img src="screenshots/blocks.png" width="820" alt="The Macro page with blocks"></p>
+
+The code is simple enough to read like a list of steps:
 
 ```
 loop:
@@ -104,8 +112,6 @@ More in [Guide.txt](Guide.txt). **Build App.bat** makes the .exe yourself (with 
 
 Many online games do not allow auto clickers and macros, and can ban an account for them. Use AutoKit where
 it is allowed: single-player games, your own games, work and everyday tasks. You are responsible for how you use it.
-
-## License and credit
 
 ## License and credit
 

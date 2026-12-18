@@ -3,8 +3,36 @@
    You type in a normal <textarea> (so undo, selection, copy/paste and Hebrew text all
    work like everywhere else). Its text is invisible; under it the same text is drawn
    with colors, and behind that the line marks (errors, warnings, the running line).
-   Both layers have the same font and line height, so they match exactly. */
+   Both layers have the same font and line height, so they match exactly.
+
+   Only the lines on the screen are drawn (plus some above and below), so typing in a
+   macro of 10,000 lines is as fast as in a short one. */
 "use strict";
+
+/* The code of a line, without its note ("# ..."). "#FF8800" is a color where a value can
+   stand (after "(", ",", "=" ...), and the start of a note anywhere else - the same rule
+   as in Python (core/macro/lexer.py). */
+function codePart(line) {
+  if (!line.includes("#")) return line;
+  let last = "";                              // "" = nothing yet, "v" = a value ended here, "o" = a value must follow
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === " " || ch === "\t") continue;
+    if (ch === '"') {
+      for (i++; i < line.length && line[i] !== '"'; i++) if (line[i] === "\\") i++;
+      last = "v";
+    } else if (ch === "#") {
+      if (last !== "o" || !/^#[0-9A-Fa-f]{6}(?![0-9A-Za-z_])/.test(line.slice(i, i + 8))) return line.slice(0, i);
+      i += 6;
+      last = "v";
+    } else if (/[\p{L}\p{N}_]/u.test(ch)) {
+      const w = /^[\p{L}\p{N}_]+/u.exec(line.slice(i))[0];
+      i += w.length - 1;
+      last = /^(and|or|not|if|while|contains|between|return|repeat)$/i.test(w) ? "o" : "v";
+    } else last = ch === ")" || ch === ":" ? "v" : "o";
+  }
+  return line;
+}
 
 class CodeEditor {
   constructor(words, opts = {}) {
@@ -38,7 +66,7 @@ class CodeEditor {
 
     this.ta.addEventListener("input", e => {
       this._schedule(); this._follow = true; this.onChange();
-      if (e.inputType && e.inputType.startsWith("insert") && e.inputType !== "insertLineBreak") this._suggest();
+      if (e.inputType && e.inputType.startsWith("insert") && e.inputType !== "insertLineBreak" && !this._quiet) this._suggest();
       else this._closeSuggest();
     });
     this.ta.addEventListener("blur", () => setTimeout(() => this._closeSuggest(), 120));
@@ -46,9 +74,8 @@ class CodeEditor {
     this.ta.addEventListener("keyup", e => { if (!e.ctrlKey || e.key !== "Control") this._follow = true; this._caret(); });
     this.ta.addEventListener("pointerup", () => this._caret());
     this.ta.addEventListener("focus", () => this._caret());
-    this.scroll.addEventListener("scroll", () => {
-      this.lines.style.transform = `translateY(${-this.scroll.scrollTop}px)`;
-    }, {passive: true});
+    this.scroll.addEventListener("scroll", () => { this._draw(); this._placeNumbers(); }, {passive: true});
+    if (window.ResizeObserver) new ResizeObserver(() => { if (this._textLines) this._draw(); }).observe(this.scroll);
     // a click in the empty part of the editor (below the last line) still starts typing
     this.scroll.addEventListener("pointerdown", e => {
       if (e.target === this.ta || e.button !== 0) return;
@@ -69,6 +96,7 @@ class CodeEditor {
 
   set value(text) {                           // loading code: also clears the undo history
     this.ta.value = text;
+    if (this.other) return this.other.load(text);      // the blocks are open (blocks.js): they show it
     this.ta.setSelectionRange(0, 0);
     this.scroll.scrollTop = 0;
     this.render();
@@ -81,18 +109,53 @@ class CodeEditor {
 
   render() {
     const text = this.ta.value;
-    const lines = text.split("\n");
-    this.hl.innerHTML = lines.map(l => this._highlight(l)).join("\n") + "\n";
+    if (text !== this._text) {
+      this._text = text;
+      this._textLines = text.split("\n");
+      this._longest = this._textLines.reduce((m, l) => Math.max(m, l.length), 0);
+      this._drawn = null;
+    }
+    const lines = this._textLines;
     // the textarea is as big as its text, so only the outer box scrolls (both layers move together)
     const lh = this._lh(), cw = this._cw();
-    const longest = lines.reduce((m, l) => Math.max(m, l.length), 0);
     this.ta.style.height = (lines.length * lh + 16 + 40) + "px";
-    this.ta.style.width = Math.max(this.scroll.clientWidth, longest * cw + 28 + 40) + "px";
+    this.ta.style.width = Math.max(this.scroll.clientWidth, this._longest * cw + 28 + 40) + "px";
     this.inner.style.height = this.ta.style.height;
     this.inner.style.width = this.ta.style.width;
     this.ta.scrollTop = this.ta.scrollLeft = 0;   // the textarea itself never scrolls
-    if (lines.length !== this._lineCount) this._numbers(lines.length);
+    if (lines.length !== this._lineCount) {
+      this._lineCount = lines.length;
+      this.gutter.style.width = (String(lines.length).length * cw + 34) + "px";
+    }
+    this._draw();
     this._caret();
+  }
+
+  /* Draws the colored text and the line numbers of the lines on the screen. */
+  _draw() {
+    const n = this._textLines.length, lh = this._lh();
+    const top = this.scroll.scrollTop, first = Math.floor(top / lh), last = Math.ceil((top + (this.scroll.clientHeight || 900)) / lh);
+    const d = this._drawn;
+    if (d && (n <= 300 || (d.a <= Math.max(0, first) && d.b >= Math.min(n, last)))) return;
+    const a = n <= 300 ? 0 : Math.max(0, Math.min(first, n) - 60), b = n <= 300 ? n : Math.min(n, last + 60);
+    this._drawn = {a, b};
+    this.hl.innerHTML = this._textLines.slice(a, b).map(l => this._highlight(l)).join("\n") + "\n";
+    this.hl.style.transform = a ? `translateY(${a * lh}px)` : "";
+    const frag = document.createDocumentFragment();
+    for (let i = a + 1; i <= b; i++) {
+      const ln = document.createElement("div");
+      ln.className = "ed-ln";
+      ln.dataset.n = i;
+      ln.textContent = i;
+      frag.appendChild(ln);
+    }
+    this.lines.replaceChildren(frag);
+    this._placeNumbers();
+    this._paintMarks();
+  }
+
+  _placeNumbers() {
+    this.lines.style.transform = `translateY(${(this._drawn ? this._drawn.a : 0) * this._lh() - this.scroll.scrollTop}px)`;
   }
 
   /* After typing or moving with the keys: keep the caret in view (the textarea does not
@@ -107,21 +170,6 @@ class CodeEditor {
     else if (y + lh > s.scrollTop + s.clientHeight) s.scrollTop = y + lh - s.clientHeight + 4;
     if (x < s.scrollLeft + 20) s.scrollLeft = Math.max(0, x - 60);
     else if (x > s.scrollLeft + s.clientWidth - 30) s.scrollLeft = x - s.clientWidth + 60;
-  }
-
-  _numbers(count) {
-    const frag = document.createDocumentFragment();
-    for (let n = 1; n <= count; n++) {
-      const d = document.createElement("div");
-      d.className = "ed-ln";
-      d.dataset.n = n;
-      d.textContent = n;
-      frag.appendChild(d);
-    }
-    this.lines.replaceChildren(frag);
-    this._lineCount = count;
-    this.gutter.style.width = (String(count).length * this._cw() + 34) + "px";
-    this._paintMarks();
   }
 
   _lh() {
@@ -148,6 +196,8 @@ class CodeEditor {
       const lead = line.length - trimmed.length;
       return esc(line.slice(0, lead)) + `<span class="t-com">${esc(trimmed)}</span>`;
     }
+    const note = line.slice(codePart(line).length);
+    if (note) return this._highlight(line.slice(0, line.length - note.length)) + `<span class="t-com">${esc(note)}</span>`;
     const re = /("(?:\\.|[^"\\])*"?)|(#[0-9A-Fa-f]{6}(?![0-9A-Za-z_]))|(#.*)|(-?\d+(?:\.\d+)?(?:[xX]-?\d+|ms|s|m|h)?(?![A-Za-z_]))|([A-Za-z_]\w*)/g;
     let out = "", pos = 0, m;
     const w = this.words;
@@ -171,6 +221,7 @@ class CodeEditor {
 
   // -- marks -------------------------------------------------------------------------------
   setProblems(problems) {
+    if (this.other) this.other.setProblems(problems);
     this.marks = new Map();
     for (const p of problems) {
       if (this.marks.get(p.line) !== "error") this.marks.set(p.line, p.level);
@@ -179,6 +230,7 @@ class CodeEditor {
   }
 
   setRunLine(line, follow = true) {
+    if (this.other) this.other.setRunLine(line);
     if (line === this.runLine) return;
     this.runLine = line;
     this._paintMarks();
@@ -220,6 +272,7 @@ class CodeEditor {
 
   // -- moving around ----------------------------------------------------------------------
   goto(line, select = false) {
+    if (this.other) return this.other.goto(line);
     const lines = this.ta.value.split("\n");
     line = Math.max(1, Math.min(line, lines.length));
     let pos = 0;
@@ -242,6 +295,7 @@ class CodeEditor {
   replaceAll(text) {
     // Only the part that differs is replaced: replacing everything confused Chrome's redo
     // when the old and the new code started the same way (Ctrl+Y lost the first line).
+    if (this.other) return this.other.external(text);
     const old = this.ta.value;
     let a = 0, b = 0;
     while (a < old.length && a < text.length && old[a] === text[a]) a++;
@@ -257,6 +311,7 @@ class CodeEditor {
 
   appendText(text) {
     const v = this.ta.value;
+    if (this.other) return this.other.external(v + (v && !v.endsWith("\n") ? "\n" : "") + (v.trim() ? "\n" : "") + text);
     this.ta.focus({preventScroll: true});
     this.ta.setSelectionRange(v.length, v.length);
     this._insert((v && !v.endsWith("\n") ? "\n" : "") + (v.trim() ? "\n" : "") + text);
@@ -267,6 +322,7 @@ class CodeEditor {
      them. mode "inline" puts it at the caret (a value: 750x550, Random(1, 5)); "line" puts
      a statement on its own line, with the indentation of the line it goes to. */
   insertSnippet(snippet, mode = "line", at = null) {
+    if (this.other) return this.other.insertSnippet(snippet, mode);
     const ta = this.ta, v = ta.value;
     let s = at ? at[0] : ta.selectionStart, e = at ? at[1] : ta.selectionEnd;
     ta.focus({preventScroll: true});
@@ -281,7 +337,7 @@ class CodeEditor {
         s = lineStart; e = lineEnd;
         text = lines.map(l => indent + l).join("\n");
       } else {                             // below the current line
-        const opens = line.split("#")[0].trimEnd().endsWith(":");
+        const opens = codePart(line).trimEnd().endsWith(":");
         const ind = opens ? indent + "    " : indent;
         s = e = lineEnd;
         text = "\n" + lines.map(l => ind + l).join("\n");
@@ -315,7 +371,7 @@ class CodeEditor {
     if (pos !== ta.selectionEnd) return null;
     const before = ta.value.slice(ta.value.lastIndexOf("\n", pos - 1) + 1, pos);
     if ((before.match(/"/g) || []).length % 2 === 1) return null;     // inside text
-    if (before.includes("#") && !/#[0-9A-Fa-f]{0,6}$/.test(before)) return null;  // a note
+    if (codePart(before).length < before.length && !/#[0-9A-Fa-f]{0,6}$/.test(before)) return null;  // a note
     const m = /([A-Za-z_][\w]*(?:\.[A-Za-z_]?\w*)?)$/.exec(before);
     if (!m || /\d$/.test(before.slice(0, before.length - m[1].length))) return null;
     return {word: m[1], start: pos - m[1].length, end: pos};
@@ -373,7 +429,9 @@ class CodeEditor {
     this.ta.setSelectionRange(sg.at.start, sg.at.end);
     const text = it.insert || it.label;
     const mark = text.indexOf("|");
+    this._quiet = true;                       // the word is complete: no new list for it
     this._insert(text.replace("|", ""));
+    this._quiet = false;
     if (mark >= 0) {
       const p = sg.at.start + mark;
       this.ta.setSelectionRange(p, p);
@@ -455,7 +513,12 @@ class CodeEditor {
     const ta = this.ta;
     if (this._sg) {                         // the suggestion list is open
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); return this._moveSuggest(e.key === "ArrowDown" ? 1 : -1); }
-      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); return this._accept(); }
+      if (e.key === "Enter" || e.key === "Tab") {
+        const it = this._sg.items[this._sg.index];
+        const complete = (it.insert || it.label).toLowerCase() === this._sg.at.word.toLowerCase();
+        if (e.key === "Tab" || !complete) { e.preventDefault(); return this._accept(); }
+        this._closeSuggest();                 // nothing left to complete ("stop"): Enter makes a new line
+      }
       if (e.key === "Escape") { e.preventDefault(); return this._closeSuggest(); }
       if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") this._closeSuggest();
     }
@@ -488,11 +551,11 @@ class CodeEditor {
       const v = ta.value, s = ta.selectionStart;
       const before = v.slice(v.lastIndexOf("\n", s - 1) + 1, s);
       let indent = before.match(/^[ \t]*/)[0];
-      const code = before.includes('"') ? before.trimEnd() : before.split("#")[0].trimEnd();
-      if (code.endsWith(":")) indent += "    ";
+      if (codePart(before).trimEnd().endsWith(":")) indent += "    ";
       this._insert("\n" + indent);
     }
   }
 }
 const escHtml = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 window.CodeEditor = CodeEditor;
+window.codePart = codePart;

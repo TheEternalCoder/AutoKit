@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import platform
+import re
 import sys
 import time
 import traceback
@@ -19,22 +20,22 @@ from pathlib import Path
 
 # Every module of the app (a test compares this list with the files, so it never misses one).
 MODULES = [
-    "core.clock", "core.display", "core.engines.clicker", "core.engines.detector",
+    "core.activity", "core.clock", "core.discord", "core.display", "core.engines.clicker", "core.engines.detector",
     "core.engines.finder", "core.engines.finder_actions", "core.engines.presser", "core.events",
     "core.hotkeys", "core.imagelib", "core.inputs", "core.keys", "core.macro.appcmds",
     "core.macro.checker", "core.macro.commands", "core.macro.debug", "core.macro.examples",
     "core.macro.lexer", "core.macro.parser", "core.macro.recorder", "core.macro.reference",
     "core.macro.runtime", "core.macro.screen", "core.macro.tips", "core.macro.values",
-    "core.macro.windows", "core.macrofmt", "core.paths", "core.profiles", "core.runner",
+    "core.macro.windows", "core.macrofmt", "core.paths", "core.private", "core.profiles", "core.runner",
     "core.settings", "core.sound", "core.state", "core.storage", "core.timefmt", "core.tools",
-    "core.validation", "core.vision", "core.winutil", "webapp.bridge", "webapp.controller",
-    "webapp.desktop", "webapp.detectorenv", "webapp.hud", "webapp.keyservice", "webapp.loop",
-    "webapp.macrolink", "webapp.overlay", "webapp.server", "webapp.stats", "webapp.timing",
-    "webapp.tools", "webapp.tray",
+    "core.validation", "core.vision", "core.winapi", "core.winutil", "webapp.afk", "webapp.bridge",
+    "webapp.controller", "webapp.desktop", "webapp.detectorenv", "webapp.guard", "webapp.hud",
+    "webapp.instance", "webapp.keyservice", "webapp.loop", "webapp.macrolink", "webapp.macros",
+    "webapp.overlay", "webapp.server", "webapp.share", "webapp.stats", "webapp.timing",
+    "webapp.tools", "webapp.tray", "webapp.update",
 ]
 LIBRARIES = [("pynput", "pynput"), ("PIL", "pillow"), ("numpy", "numpy"), ("cv2", "opencv-python"),
              ("mss", "mss"), ("soundcard", "soundcard"), ("tkinter", "tkinter (comes with Python)")]
-WEBUI_FILES = ["index.html", "app.js", "app.css", "icon.ico", "icon.png", "macro.js", "detector.js", "timing.js"]
 
 
 def run(out: str | None = None) -> int:
@@ -56,10 +57,12 @@ def run(out: str | None = None) -> int:
 
     def files():
         web = paths.RES_DIR / "webui"
-        missing = [f for f in WEBUI_FILES if not (web / f).is_file()]
+        page = (web / "index.html").read_text(encoding="utf-8")
+        wanted = re.findall(r'(?:src|href)="([\w.-]+\.(?:js|css|ico|png))"', page)      # everything the page loads
+        missing = [f for f in [*wanted, "app.css", "icon.ico", "icon.png"] if not (web / f).is_file()]
         if missing:
             raise FileNotFoundError("missing: " + ", ".join(missing))
-        return f"{sum(1 for _ in web.iterdir())} files in webui"
+        return f"{sum(1 for _ in web.iterdir())} files in webui, {len(wanted)} loaded by the page"
 
     def modules():
         for name in MODULES:
@@ -68,6 +71,14 @@ def run(out: str | None = None) -> int:
 
     def library(module, pip_name):
         def fn():
+            if module == "soundcard":            # (loaded the way the app does it, see core/sound.py)
+                from core import sound
+                m = sound._soundcard()
+                try:
+                    speaker = m.default_speaker().name
+                except Exception:                # a computer without sound: the library itself is fine
+                    speaker = "none"
+                return f"{getattr(m, '__version__', '')} | speaker: {speaker}".lstrip(" |")
             m = importlib.import_module(module)
             v = getattr(m, "__version__", "") or getattr(m, "TkVersion", "")
             if module == "pynput":
@@ -79,9 +90,6 @@ def run(out: str | None = None) -> int:
                     box = g.main_box()
                     g.grab({"left": box["left"], "top": box["top"], "width": 8, "height": 8})
                 v = f"{v} | the screen can be read".lstrip(" |")
-            elif module == "soundcard":
-                from core import sound
-                v = f"{v} | speaker: {sound._soundcard().default_speaker().name}"
             elif module == "tkinter":
                 root = m.Tk()
                 root.withdraw()
@@ -95,6 +103,18 @@ def run(out: str | None = None) -> int:
         probe.write_text("ok", encoding="utf-8")
         probe.unlink()
         return str(folder)
+
+    def hotkeys():                   # the real keyboard hook, after every part of the app was loaded
+        from core.hotkeys import HotkeyManager
+        m = HotkeyManager()
+        if not m.start():
+            raise RuntimeError(f"the keyboard hook could not start: {m.error}")
+        time.sleep(0.2)
+        alive = m.listening
+        m.stop()
+        if not alive:
+            raise RuntimeError("the keyboard hook stopped at once")
+        return "the keyboard hook runs"
 
     def helper():
         import logging
@@ -128,6 +148,12 @@ def run(out: str | None = None) -> int:
             logging.getLogger("webapp.desktop").propagate = True
         return f"the screen-overlay process answered ({' '.join(desktop.child_command('webapp.hud')[1:])})"
 
+    def https():                     # for "a new version is out" and for Discord messages
+        import ssl
+        import urllib.request
+        urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+        return ssl.OPENSSL_VERSION
+
     def edge():
         from webapp import server
         exe = server.find_browser()
@@ -139,8 +165,10 @@ def run(out: str | None = None) -> int:
     item("every part of the app loads", modules)
     for module, pip_name in LIBRARIES:
         library(module, pip_name)
+    item("the hotkeys work", hotkeys)
     item("the data folder can be written", data)
     item("a helper process starts and answers", helper)
+    item("safe connections to the internet (https) work", https)
     if sys.platform == "win32":
         item("Microsoft Edge is there (it draws the window)", edge)
 

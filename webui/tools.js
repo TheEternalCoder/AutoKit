@@ -60,7 +60,7 @@ class FormPage {
 
   hide() {
     this.saveNow();
-    this.cancelPick();
+    this.cancelPick(true);
   }
 
   // -- running ----------------------------------------------------------------------------------
@@ -88,10 +88,11 @@ class FormPage {
 
   // -- picking a spot with F9 ----------------------------------------------------------------------
   pickButton(text, purpose, done) {
-    const b = keyLabel(el('<button class="btn pick"></button>'), text.split(bat.data.pick_key).join("{pick}"));
+    const b = keyLabel(el('<button class="btn pick"></button>'), text);
     b.onclick = () => {
       if (this._pick && this._pick.button === b) return this.cancelPick(true);
       this.cancelPick(true);
+      if (noPickKey()) return;
       this._pick = {purpose, done, button: b};
       b.classList.add("waiting");
       b.textContent = `Move the mouse there, then press ${bat.data.pick_key}...`;
@@ -118,7 +119,7 @@ class FormPage {
 
   mouse(m) {
     const p = this._pick;
-    if (p) p.button.textContent = `Press ${bat.data.pick_key} at (${m.x}, ${m.y})   ·   Esc cancels`;
+    if (p) p.button.textContent = `Press ${bat.data.pick_key} at (${m.x}, ${m.y})   ·   ${bat.data.emergency} cancels`;
   }
 }
 
@@ -129,8 +130,9 @@ class PointsList {
     this.rows = [];
     this.el = el('<div class="points"><div class="list"></div></div>');
     this.list = this.el.querySelector(".list");
-    this.empty = keyLabel(el('<div class="hint"></div>'), "No points yet. Click Add point, move the mouse to the spot you want, then press {pick}.");
-    this.addBtn = page.pickButton(`Add point (${bat.data.pick_key})`, "point", pos => this.add({x: pos[0], y: pos[1]}));
+    this.empty = keyLabel(el('<div class="hint"></div>'), "No points yet. Click Add point, move the mouse to the spot you want, then press {pick}.",
+      'No points yet. First choose a key for "Pick a spot" in Settings > Hotkeys.');
+    this.addBtn = page.pickButton("Add point ({pick})", "point", pos => this.add({x: pos[0], y: pos[1]}));
     this.el.append(this.addBtn);
     this.render();
   }
@@ -148,7 +150,7 @@ class PointsList {
     this.render();
   }
   render() {
-    this.list.replaceChildren(...(this.rows.length ? this.rows.map(r => r.el) : [this.empty]));
+    setChildren(this.list, this.rows.length ? this.rows.map(r => r.el) : [this.empty]);
     this.rows.forEach((r, i) => { r.el.querySelector(".nr").textContent = i + 1; });
     this.addBtn.disabled = this.rows.length >= 20;
   }
@@ -204,7 +206,7 @@ class AutoClickerPage extends FormPage {
     this.position = seg(POS, "Current position");
     this.spot = null;
     this.spotLabel = el('<span class="dim">No spot picked yet</span>');
-    this.fixedRow = field("", this.pickButton(`Pick spot (${bat.data.pick_key})`, "spot", pos => this.setSpot(pos)), this.spotLabel);
+    this.fixedRow = field("", this.pickButton("Pick spot ({pick})", "spot", pos => this.setSpot(pos)), this.spotLabel);
     this.points = new PointsList(this);
     this.currentNote = hintEl("It clicks wherever the mouse is.");
     this.offset = numField("0", {lo: 0, hi: 100, integer: true, width: 56, unit: "pixels around the click spot"});
@@ -217,7 +219,8 @@ class AutoClickerPage extends FormPage {
     this.burstPause = numField("500", {lo: 1, hi: 600000, integer: true, width: 76, unit: "ms"});
     this.burstRow = field("", this.burstClicks, this.burstPause);
     rs.append(this.rules.el, this.burst, this.burstRow);
-    this.mount({v: [{h: [iv, ck]}, wh, {h: [rs, this.profileCard()]}]});
+    this.afk = new AfkCard("clicks");
+    this.mount({v: [{h: [iv, ck]}, wh, {h: [rs, {v: [this.afk.el, this.profileCard()]}]}]});
     this.applyData(bat.data.settings[t.id], false);
   }
 
@@ -270,7 +273,7 @@ class AutoClickerPage extends FormPage {
       hold: this.hold.get(), gap: this.gap.get(), mode: this.mode.value, position: this.position.value, spot: this.spot,
       both: {together: this.bothMode.value === "Together", first: this.bothFirst.value, gap: this.bothGap.get()},
       points: this.points.collect(), offset: this.offset.get(), rules: this.rules.collect(),
-      burst: {on: this.burst.get(), clicks: this.burstClicks.get(), pause: this.burstPause.get()}};
+      burst: {on: this.burst.get(), clicks: this.burstClicks.get(), pause: this.burstPause.get()}, afk: this.afk.collect()};
   }
 
   apply(d) {
@@ -294,6 +297,7 @@ class AutoClickerPage extends FormPage {
     this.burst.set(!!b.on);
     this.burstClicks.set(b.clicks ?? "10");
     this.burstPause.set(b.pause ?? "500");
+    this.afk.apply(d.afk);
   }
 }
 
@@ -335,7 +339,7 @@ class KeyRows {
     return true;
   }
   render() {
-    this.list.replaceChildren(...(this.rows.length ? this.rows.map(r => r.el) : [this.empty]));
+    setChildren(this.list, this.rows.length ? this.rows.map(r => r.el) : [this.empty]);
     show(this.head, this.rows.length > 0);
     const together = this.page.together && this.page.together.get();
     this.rows.forEach((r, i) => {
@@ -399,7 +403,8 @@ class AutoPressPage extends FormPage {
     hs.append(field("Hotkey mode", this.mode),
       hintEl("Toggle: press the hotkey to start, and again to stop. Hold: it presses only while you hold the hotkey."),
       this.rules.el, this.burst, this.burstRow);
-    this.mount({v: [kc, {h: [tm, hs]}, this.profileCard()]});
+    this.afk = new AfkCard("presses");
+    this.mount({v: [kc, {h: [tm, hs]}, {h: [this.afk.el, this.profileCard()]}]});
     this.applyData(bat.data.settings[t.id], false);
   }
 
@@ -489,7 +494,8 @@ class AutoPressPage extends FormPage {
   collect() {
     return {keys: this.list.collect(), together: this.together.get(), interval: this.interval.get(),
       variation: this.variation.get(), type: this.type.value, multigap: this.multigap.get(), mode: this.mode.value,
-      rules: this.rules.collect(), burst: {on: this.burst.get(), rounds: this.burstRounds.get(), pause: this.burstPause.get()}};
+      rules: this.rules.collect(), burst: {on: this.burst.get(), rounds: this.burstRounds.get(), pause: this.burstPause.get()},
+      afk: this.afk.collect()};
   }
 
   apply(d) {
@@ -505,6 +511,7 @@ class AutoPressPage extends FormPage {
     this.burst.set(!!b.on);
     this.burstRounds.set(b.rounds ?? "10");
     this.burstPause.set(b.pause ?? "500");
+    this.afk.apply(d.afk);
     this.sync();
   }
 }

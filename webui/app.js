@@ -44,10 +44,25 @@ function seg(options, value, onPick) {
   return s;
 }
 
-function dialog(title, {input = null, okText = "OK", danger = false} = {}) {
+/* Tab stays inside a question window (it must not reach the page behind it). */
+function trapTab(back) {
+  back.addEventListener("keydown", e => {
+    if (e.key !== "Tab") return;
+    const all = [...back.querySelectorAll("button, input, select, textarea, a[href]")].filter(x => !x.disabled && x.offsetParent);
+    if (!all.length) return;
+    const i = all.indexOf(document.activeElement);
+    const next = e.shiftKey ? (i <= 0 ? all.length - 1 : i - 1) : (i < 0 || i === all.length - 1 ? 0 : i + 1);
+    e.preventDefault();
+    all[next].focus();
+  });
+}
+
+/* A question. input: a text box with this text in it; text: a small explanation under the title. */
+function dialog(title, {input = null, okText = "OK", danger = false, max = 60, text = "", placeholder = ""} = {}) {
   return new Promise(resolve => {
     const back = el(`<div class="dialog-back"><div class="dialog"><h3>${esc(title)}</h3>
-      ${input !== null ? `<input class="input" value="${esc(input)}" maxlength="60">` : ""}
+      ${text ? `<p class="dim">${esc(text)}</p>` : ""}
+      ${input !== null ? `<input class="input" value="${esc(input)}" maxlength="${max}" placeholder="${esc(placeholder)}" spellcheck="false">` : ""}
       <div class="row"><button class="btn cancel">Cancel</button>
       <button class="btn ${danger ? "btn-danger" : "btn-primary"} ok">${esc(okText)}</button></div></div></div>`);
     const box = back.querySelector("input");
@@ -56,8 +71,13 @@ function dialog(title, {input = null, okText = "OK", danger = false} = {}) {
     back.querySelector(".ok").onclick = () => done(box ? box.value.trim() : true);
     back.addEventListener("keydown", e => {
       if (e.key === "Escape") done(null);
-      if (e.key === "Enter") done(box ? box.value.trim() : true);
+      if (e.key === "Enter") {                 // Enter = the button with the focus ("Cancel" stays Cancel)
+        e.preventDefault();
+        if (document.activeElement && document.activeElement.classList.contains("cancel")) done(null);
+        else done(box ? box.value.trim() : true);
+      }
     });
+    trapTab(back);
     back.addEventListener("pointerdown", e => { if (e.target === back) done(null); });
     document.body.appendChild(back);
     (box || back.querySelector(".ok")).focus();
@@ -68,10 +88,12 @@ function dialog(title, {input = null, okText = "OK", danger = false} = {}) {
 // ------------------------------------------------------------------ the app
 const bat = {
   api: null, data: null, tools: {}, pages: {}, current: null, preview: false,
+  _early: [],            // events that arrived before the page had its data
 
   async start() {
     this.api = (await connect()).api;
-    this.data = await this.call("init");
+    const data = await this.call("init");
+    this.data = data;
     for (const t of this.data.tools) this.tools[t.id] = t;
     this.applyTheme(this.data.theme);
     this.applyAccent(this.data.accent);
@@ -80,8 +102,10 @@ const bat = {
     this.buildNav();
     this.show("home");
     this.updateRunning();
+    for (const m of this._early.splice(0)) if (!(m._n <= data.seq)) this.receive([m]);   // newer than `data`
     this.call("page_ready", {ms: Math.round(performance.now())});
     if (this.data.tour) setTimeout(() => new Tour().start(), 500);     // the first start: a short tour
+    if (data.notice) factsDialog("About your settings", [{head: "What happened", lines: [data.notice]}], [{label: "OK", value: true, primary: true}]);
   },
 
   call(name, ...args) {
@@ -92,6 +116,7 @@ const bat = {
 
   // events from Python, in batches
   receive(batch) {
+    if (!this.data) { this._early.push(...batch); return; }
     for (const m of batch) {
       try { this.handle(m); } catch (err) { reportError(err); }
     }
@@ -102,6 +127,7 @@ const bat = {
     if (m.t === "eval") return this.testEval(m);
     if (m.t === "hotkey_start") {        // F4 etc.: start with what is on screen right now
       const page = this.page(m.tool);
+      this.letGo();
       return Promise.resolve(page.start ? page.start() : this.call("tool_start", m.tool)).then(r => {
         if (r && !r.ok && this.current !== m.tool) this.toast(`${this.tools[m.tool].name}: ${r.message}`, "error", 6000);
       });
@@ -114,6 +140,12 @@ const bat = {
     if (m.t === "timing" || m.t === "timing_settings") {     // the stopwatch, the timer, the overlays
       if (m.t === "timing") this.data.timing = m.state; else this.data.settings.timing = m.data;
       if (this.pages.timing) this.pages.timing.handle(m);
+      if (this.pages.home && this.current === "home") this.pages.home.live("timing");
+      return;
+    }
+    if (m.t === "update") {              // is there a newer AutoKit?
+      this.data.update = m.state;
+      if (this.pages.home) this.pages.home.renderNews();
       return;
     }
     if (m.t === "stats") {               // a tool ended: the Home page's stats and recent runs
@@ -144,8 +176,14 @@ const bat = {
       return;
     }
     if (m.t === "running") {
-      if (this.tools[m.tool]) this.tools[m.tool].running = m.value;
+      const t = this.tools[m.tool];
+      if (t) { t.running = m.value; t.live = null; }
+      if (m.value) this.letGo(); else this.takeBack();
       return this.updateRunning();
+    }
+    if ((m.t === "status" || m.t === "done") && this.tools[m.tool]) {     // the Home page shows it too
+      this.tools[m.tool].live = m.t === "status" && m.kind === "running" ? m : null;
+      if (this.pages.home && this.current === "home") this.pages.home.live(m.tool);
     }
     // a renamed or deleted picture: the macro code follows, even if its page was not opened yet
     if ((m.t === "library_renamed" || m.t === "library_renumbered") && !this.pages.macro) {
@@ -216,6 +254,24 @@ const bat = {
     for (const p of Object.values(this.pages)) p.running && p.running();
   },
 
+  // -- the keyboard focus while a tool runs -------------------------------------------------
+  /* A tool may press Space or Enter while this window is in front. A button with the focus
+     would take that as a click: the tool stopped itself. A text box would get the letters.
+     So while a tool runs nothing has the focus; the code editor gets it back at the end. */
+  letGo() {
+    const a = document.activeElement;
+    if (!a || a === document.body || a.closest(".dialog-back, .tour-back")) return;
+    if (a.matches("textarea.ed-input")) this._focusWas = a;
+    a.blur();
+  },
+
+  takeBack() {
+    const a = this._focusWas;
+    if (Object.values(this.tools).some(t => t.running)) return;
+    this._focusWas = null;
+    if (a && a.isConnected && a.offsetParent && document.activeElement === document.body) a.focus({preventScroll: true});
+  },
+
   // -- start / stop any tool (Home switches) ----------------------------------------------
   async setRunning(id, value) {
     const page = this.pages[id];
@@ -229,7 +285,12 @@ const bat = {
   applyTheme(theme) {
     this.theme = theme;
     let mode = theme;
-    if (theme === "system") mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    const light = matchMedia("(prefers-color-scheme: light)");
+    if (theme === "system") mode = light.matches ? "light" : "dark";
+    if (!this._lightQuery) {          // "Same as Windows" follows Windows while AutoKit is open, too
+      this._lightQuery = light;
+      light.addEventListener("change", () => { if (this.theme === "system") this.applyTheme("system"); });
+    }
     document.documentElement.dataset.theme = mode;
   },
 
@@ -350,7 +411,10 @@ function reportError(err) {
   (window.__pageErrors = window.__pageErrors || []).push(text.slice(0, 500));
   try { bat.call("page_error", text); } catch (e) { /* nothing more we can do */ }
 }
-window.addEventListener("error", e => reportError(e.error || e.message));
+window.addEventListener("error", e => {
+  if (String(e.message).startsWith("ResizeObserver loop")) return;     // the browser's note about layout, not an error
+  reportError(e.error || e.message);
+});
 window.addEventListener("unhandledrejection", e => reportError(e.reason));
 
 // ------------------------------------------------------------------ browser keys that must not work here
@@ -376,10 +440,15 @@ class RunBar {
     this.textEl = this.el.querySelector(".status span");
     this.dot = this.el.querySelector(".dot");
     this.button = this.el.querySelector("button");
-    this.button.addEventListener("click", onToggle);
+    this.button.addEventListener("click", e => {
+      this.button.blur();
+      if (this.on && e.detail === 0) return;      // a Space or Enter key (maybe the tool's own) never stops it
+      onToggle(e);
+    });
     this.setRunning(false);
   }
   setRunning(on) {
+    this.on = on;
     const key = this.tool.hotkey ? `  (${this.tool.hotkey})` : "";
     this.button.textContent = (on ? "Stop" : "Start") + key;
     this.button.className = "btn btn-big " + (on ? "btn-danger" : "btn-primary");
@@ -410,21 +479,30 @@ class ProfileCard {
     this.el = card("Profiles");
     this.el.dataset.minw = 260;
     this.select = el('<select class="input" style="width:100%;max-width:280px"></select>');
-    const buttons = el('<div class="row" style="margin-top:10px"><button class="btn save">Save</button><button class="btn saveas">Save as...</button><button class="btn del">Delete</button></div>');
-    this.el.append(this.select, buttons);
+    const buttons = el('<div class="row" style="margin-top:10px"><button class="btn save">Save</button><button class="btn saveas">Save as...</button>' +
+      '<button class="btn again" title="Load the chosen profile again (undo what you changed since)">Load again</button><button class="btn del">Delete</button></div>');
+    const files = el('<div class="row profile-files"><button class="btn btn-sm out" title="Save these settings as one file, with their pictures and sounds, for a friend or another PC">Share...</button>' +
+      '<button class="btn btn-sm in" title="Open a file that somebody shared (Name.autokit). You can also drop it on this window.">Import...</button></div>');
+    files.querySelector(".out").onclick = () => this.share();
+    files.querySelector(".in").onclick = () => share.choose();
+    this.el.append(this.select, buttons, files);
     this.select.addEventListener("change", () => this.load());
     buttons.querySelector(".save").onclick = () => this.save(false);
     buttons.querySelector(".saveas").onclick = () => this.save(true);
+    this.againBtn = buttons.querySelector(".again");
+    this.againBtn.onclick = () => this.load();
     buttons.querySelector(".del").onclick = () => this.remove();
     this.refresh();
   }
   async refresh(selected = "") {
-    const names = await bat.call("profile_list", this.toolId);
+    const names = this.names = await bat.call("profile_list", this.toolId);
     this.select.replaceChildren(el('<option value="">(none)</option>'), ...names.map(n => el(`<option>${esc(n)}</option>`)));
     this.select.value = names.includes(selected) ? selected : "";
+    this.againBtn.style.display = this.select.value ? "" : "none";
   }
   async load() {
     const name = this.select.value;
+    this.againBtn.style.display = name ? "" : "none";
     if (!name) return;
     const data = await bat.call("profile_load", this.toolId, name);
     if (data) { this.apply(data); bat.toast(`Loaded profile "${name}".`, "ok"); }
@@ -434,11 +512,18 @@ class ProfileCard {
     if (asNew || !name) {
       name = await dialog("Save the settings as a profile", {input: name || "", okText: "Save"});
       if (!name) return;
+      const same = (this.names || []).find(n => n.toLowerCase() === name.toLowerCase());     // (Windows: one file for both)
+      if (same && !await dialog(`There is already a profile "${same}". Replace it?`, {okText: "Replace", danger: true})) return;
+      if (same) name = same;
     }
     const r = await bat.call("profile_save", this.toolId, name, this.collect());
     if (!r.ok) return bat.toast(r.message, "error");
     await this.refresh(r.name);
     bat.toast(`Saved profile "${r.name}".`, "ok");
+  }
+  async share() {
+    const name = this.select.value || await dialog("A name for the file", {input: this.nameNow ? this.nameNow() : "", okText: "Next"});
+    if (name) await share.out(this.toolId, name, this.collect());
   }
   async remove() {
     const name = this.select.value;
@@ -473,21 +558,40 @@ function fmtWhen(t, now) {
   return d.toLocaleDateString("en-US", {month: "short", day: "numeric"}) + " " + hm;
 }
 
+const NO_KEY = "no key";                 // what Python calls a hotkey that the user cleared
+
 function keyText(tpl) {
   const d = bat.data;
   return tpl.replace(/\{pick\}/g, d.pick_key).replace(/\{record\}/g, d.record_key).replace(/\{pause\}/g, d.pause_key || "F10")
     .replace(/\{emergency\}/g, d.emergency).replace(/\{tool:(\w+)\}/g, (_, id) => (bat.tools[id] && bat.tools[id].hotkey) || "");
 }
 
-function keyLabel(node, tpl) {
+/* none: what to say instead when the text's hotkey has no key ("press no key" helps nobody). */
+function keyLabel(node, tpl, none) {
   node.dataset.keytext = tpl;
-  node.textContent = keyText(tpl);
+  if (none) node.dataset.nokeytext = none;
+  node.textContent = labelText(node);
   return node;
+}
+
+function labelText(node) {
+  const {keytext, nokeytext} = node.dataset, d = bat.data;
+  const keys = {pick: d.pick_key, record: d.record_key, pause: d.pause_key};
+  const none = m => (m[1] ? !(bat.tools[m[1]] || {}).hotkey : keys[m[0].slice(1, -1)] === NO_KEY);
+  const cleared = nokeytext !== undefined && [...keytext.matchAll(/\{(?:tool:(\w+)|\w+)\}/g)].some(none);
+  return keyText(cleared ? nokeytext : keytext);
+}
+
+/* Picking a spot needs its key. True = it has none now, and a message says where to choose one. */
+function noPickKey() {
+  if (bat.data.pick_key !== NO_KEY) return false;
+  bat.toast('First choose a key for "Pick a spot" in Settings > Hotkeys.', "error", 6000);
+  return true;
 }
 
 function refreshKeyTexts() {
   for (const n of document.querySelectorAll("[data-keytext]")) {
-    if (!n.classList.contains("waiting")) n.textContent = keyText(n.dataset.keytext);
+    if (!n.classList.contains("waiting")) n.textContent = labelText(n);
   }
 }
 
@@ -498,7 +602,7 @@ class Tour {
       {title: "Welcome to AutoKit", text: "It clicks, presses keys, watches the screen and runs macros for you. A short tour: 8 steps. (Esc or Skip ends it.)"},
       {sel: "#nav-tools", title: "Your tools", text: "Each tool has its own page. Start one with its big button, or with its hotkey from any window, games too."},
       {sel: '.nav-item[data-page="home"]', title: "Home", text: "Everything at a glance: what runs, a switch for every tool, your stats and the last runs."},
-      {sel: '.nav-item[data-page="macro"]', title: "Macro", text: "Write the steps as simple code, record them with {record}, or start from a ready example (the Examples button)."},
+      {sel: '.nav-item[data-page="macro"]', title: "Macro", text: "Drag blocks, or write simple code. Or record the steps ({record}), or start from a ready example (the Examples button)."},
       {sel: '.nav-item[data-page="detector"]', title: "Detector", text: "When something happens - a picture, a sound, a window, a key, a time - it does what you choose."},
       {sel: '.nav-item[data-page="timing"]', title: "Timing", text: "A stopwatch, a timer, and overlays that stay on top of games."},
       {sel: "#hint", title: "Stop everything", text: "{emergency} stops every tool at once, from any window."},
@@ -593,11 +697,28 @@ class HomePage {
     this.recentCard.dataset.minw = 300;
     this.recentBody = el('<div class="recent"></div>');
     this.recentCard.append(this.recentBody);
-    this.board = new Board("home", {v: [run, ...rows, {h: [this.statsCard, this.recentCard]}]}, {saved: bat.data.cards.home, onSave: (k, d) => bat.saveCards(k, d)});
-    body.appendChild(this.board.el);
+    this.chart = new DayChart();
+    this.news = el('<div class="news" hidden></div>');
+    this.board = new Board("home", {v: [run, ...rows, {h: [this.statsCard, this.recentCard]}, this.chart.el]}, {saved: bat.data.cards.home, onSave: (k, d) => bat.saveCards(k, d)});
+    body.append(this.news, this.board.el);
     this.running();
     this.renderStats();
+    this.renderNews();
   }
+
+  /* One line at the top when a newer AutoKit is out. */
+  renderNews() {
+    const u = bat.data.update || {};
+    this.news.hidden = !(u.on && u.new && !u.hidden);
+    if (this.news.hidden) return;
+    const text = el("<span></span>"), see = el('<button class="btn btn-sm btn-primary">See what is new</button>');
+    text.textContent = `AutoKit ${u.new} is out. You have ${bat.data.version}.`;
+    see.onclick = () => bat.call("open_place", "release");
+    const no = el('<button class="icon-btn" title="Not now (the next version shows up again)">✕</button>');
+    no.onclick = async () => { bat.data.update = await bat.call("update_hide"); this.renderNews(); };
+    this.news.replaceChildren(text, el('<span class="grow"></span>'), see, no);
+  }
+
   toolCard(t) {
     const where = !t.available ? `<span class="chip">Ready in Stage ${t.stage}</span>` : "";
     const c = el(`<div class="card tool-card"><div class="tool-head"><div class="tool-icon">${icon(t.id)}</div>
@@ -627,6 +748,7 @@ class HomePage {
     });
     const since = st.since ? `Counting since ${fmtWhen(st.since, st.now)}.` : "";
     this.statsBody.replaceChildren(head, ...rows, hintEl(since));
+    this.chart.render(st);
     if (!st.recent.length) { this.recentBody.replaceChildren(hintEl("Nothing yet: what each tool did shows up here.")); return; }
     this.recentBody.replaceChildren(...st.recent.map(r => {
       const t = bat.tools[r.tool] || {name: r.tool};
@@ -635,17 +757,35 @@ class HomePage {
     }));
   }
 
+  show() { for (const id of Object.keys(this.cards)) this.live(id); }
+
+  /* While a tool runs, its card says what it is doing right now. */
+  live(id) {
+    const c = this.cards[id], t = bat.tools[id];
+    if (!c || !t) return;
+    let on = !!t.running, text = on && t.live ? t.live.text : "";
+    if (id === "timing") {
+      const s = bat.data.timing || {}, sw = s.sw && s.sw.running, tm = s.timer && s.timer.running;
+      on = !!(sw || tm);
+      text = sw && tm ? "The stopwatch and the timer are running." : sw ? "The stopwatch is running." : tm ? "The timer is running." : "";
+    }
+    const desc = c.querySelector(".tool-desc");
+    desc.textContent = text || t.summary;
+    desc.title = text;
+    desc.classList.toggle("live", !!text);
+    c.querySelector(".tool-state span").textContent = on ? "Running" : (t.available ? "Idle" : "Planned");
+    c.querySelector(".tool-state .dot").className = "dot" + (on ? " running" : "");
+  }
+
   running() {
     const list = Object.values(bat.tools).filter(t => t.running);
     this.run.querySelector("h3").textContent = list.length ? "Running: " + list.map(t => t.name).join(", ") : "Nothing is running";
     this.run.querySelector(".hint").textContent = list.length ? `Press ${bat.data.emergency} or "Stop all" to stop everything.` : "Start a tool here or with its hotkey.";
     this.run.querySelector(".dot").className = "dot" + (list.length ? " running" : "");
     for (const [id, c] of Object.entries(this.cards)) {
-      const t = bat.tools[id];
-      c.querySelector(".tool-state span").textContent = t.running ? "Running" : (t.available ? "Idle" : "Planned");
-      c.querySelector(".tool-state .dot").className = "dot" + (t.running ? " running" : "");
       const box = c.querySelector(".switch input");
-      if (box) box.checked = !!t.running;
+      if (box) box.checked = !!bat.tools[id].running;
+      this.live(id);
     }
   }
 }
@@ -666,6 +806,47 @@ class PlaceholderPage {
 }
 
 // ------------------------------------------------------------------ Settings
+/* Games where AutoKit stays off (webapp/guard.py): the names the user puts here. */
+class GamesCard {
+  constructor() {
+    this.el = card("Games where AutoKit stays off");
+    this.names = (bat.data.blocked_games || []).slice();
+    const name = windowField("", null, {placeholder: "Fortnite", width: 170});
+    name.querySelector("input").title = "The name of the game, like in the title of its window";
+    const add = el('<button class="btn">Add</button>');
+    const put = async () => {
+      const text = name.get();
+      if (!text) return name.querySelector("input").focus();
+      if (await this.set([...this.names, text])) name.set("");
+    };
+    add.onclick = put;
+    name.querySelector("input").addEventListener("keydown", e => { if (e.key === "Enter") put(); });
+    const row = el('<div class="row" style="margin-top:10px"></div>');
+    row.append(name, add);
+    this.list = el('<div class="chips games" style="margin-top:10px"></div>');
+    this.el.append(hintEl("Some games do not allow macros and can ban your account for them. Put such a game on this list: while its window is in front, no tool starts, and the tools that run stop at once."),
+      row, this.list);
+    this.render();
+  }
+
+  async set(names) {
+    const r = await bat.call("games_set", names);
+    if (!r.ok) { bat.toast(r.message, "warn", 5000); return false; }
+    this.names = bat.data.blocked_games = r.games;
+    this.render();
+    return true;
+  }
+
+  render() {
+    this.list.replaceChildren(...this.names.map((g, i) => {
+      const chip = el(`<span class="keychip"><span>${esc(g)}</span><button class="icon-btn" title="Take it off the list">✕</button></span>`);
+      chip.querySelector("button").onclick = () => this.set(this.names.filter((_, k) => k !== i));
+      return chip;
+    }));
+    if (!this.names.length) this.list.append(hintEl("No games yet."));
+  }
+}
+
 class SettingsPage {
   constructor() {
     const {el: page, body} = pageShell("settings", "Settings", "Appearance, cards and information about the app.");
@@ -733,9 +914,15 @@ class SettingsPage {
     tourBtn.onclick = () => { bat.show("home"); setTimeout(() => new Tour().start(), 200); };
     const dataBtn = el('<button class="btn open-data">Open the data folder</button>');
     dataBtn.onclick = () => bat.call("open_place", "data");
-    aboutRow.append(tourBtn, dataBtn);
-    about.append(aboutRow);
-    this.board = new Board("settings", {v: [{h: [look, {v: [cards, screensCard]}]}, this.hotkeys.el, this.keys.el, about]}, {saved: bat.data.cards.settings, onSave: (k, d) => bat.saveCards(k, d)});
+    const askBtn = el('<button class="btn ask-new">Is there a new version?</button>');
+    askBtn.onclick = () => bat.call("update_ask");
+    aboutRow.append(tourBtn, dataBtn, askBtn);
+    const news = switchRow("Tell me when a new version is out (AutoKit asks GitHub once a day; it sends nothing about you and downloads nothing)",
+      (bat.data.update || {}).on !== false, async on => { bat.data.update = await bat.call("update_set", on); if (bat.pages.home) bat.pages.home.renderNews(); });
+    news.classList.add("news-row");
+    about.append(aboutRow, news);
+    this.games = new GamesCard();
+    this.board = new Board("settings", {v: [{h: [look, {v: [cards, screensCard, this.games.el]}]}, this.hotkeys.el, this.keys.el, about]}, {saved: bat.data.cards.settings, onSave: (k, d) => bat.saveCards(k, d)});
     body.appendChild(this.board.el);
   }
 

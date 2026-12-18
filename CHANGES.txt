@@ -3,6 +3,116 @@ AutoKit - the history of version 2
 Version 2 was built stage by stage, each one tested on a real Windows PC with the
 self-test. This is what each stage added (newest first). The guide is in Guide.txt.
 
+V2.1.0 - 52 FIXES AND 12 NEW THINGS
+NEW
+ * MACRO BLOCKS: build a macro by dragging blocks, like in Scratch (Macro page: Code |
+   Blocks). It is the same macro both ways: change it as blocks, look at the code, go
+   back. Notes and lines the blocks do not know stay as they are. Ctrl+Z works.
+ * SEVERAL MACROS: tabs above the code, each with its own name, its own hotkey and its
+   own Once / Times / Loop. Right-click a tab (or click it again) for everything else.
+ * VERSIONS of a macro: AutoKit keeps the last 20 states of its code. Look at an old one
+   and bring it back.
+ * COPY FOR AI: your code, its problems and the whole macro language as one text, to
+   paste into a chat with an AI.
+ * AFK MODE (AutoClicker and AutoPress): work only while one window (a game) is in front,
+   keep the PC awake, and tell you what happened when you come back.
+ * DETECTOR: a Test button ("what does it see right now?", with a frame around it), "Only
+   while this window is in front", a new action "Send a Discord message" (with a picture
+   if you want; with a webhook link of your own channel), and profiles.
+ * SHARE AND IMPORT: a profile as one file (Name.autokit) with its pictures, sounds and
+   keys, for a friend or another PC. Import first shows what is in it and what it can do.
+   Nothing in it starts by itself. You can also drop the file on the window.
+ * GAMES WHERE AUTOKIT STAYS OFF (Settings): while a game on your list is in front, no
+   tool starts, and running tools stop. The list is empty until you add a game.
+ * A NOTE WHEN A NEW VERSION IS OUT: once a day AutoKit asks GitHub for the name of the
+   newest version. It sends nothing about you and downloads nothing. The switch is in
+   Settings > About.
+ * THE LAST 31 DAYS on Home: how long the tools ran each day, as a chart or a table.
+
+FIXED: the important ones
+ * Esc now stops everything also while Shift, Ctrl, Alt or Windows is held down. The key of
+   a tool stops it then too, and starts it while Shift is held.
+ * A tool that presses Space or Enter no longer stops itself when you started it with its
+   Start button.
+ * The Detector no longer gets stuck when a color or a picture comes back during the
+   cooldown.
+ * Only one AutoKit window per data folder: a second start shows the first window. (Two
+   windows could write old settings over new ones.)
+ * AutoPress: the Hold and "Then wait" boxes keep the focus while you type.
+ * The place of an overlay you dragged, and ShowOverlay / HideOverlay / DetectorOn /
+   DetectorOff in a macro, are saved.
+ * The macro check no longer finds errors in good code (a function that gives back a
+   position, after X = false).
+
+FIXED: macros
+ * Online() said "true" the first time in a run, even without internet.
+ * Enter after stop, not, or a variable makes a new line (the word list closes).
+ * Loading a profile can be undone: Ctrl+Z, or the versions.
+ * After a recording only a button answers the question (a click next to it threw the
+   recording away).
+ * A recording keeps the letters that are also in a hotkey (Ctrl+Shift+A: "banana" was
+   "bnn"), and it writes the letters of your own keyboard language.
+ * Stopping a very long recording no longer freezes the app.
+ * The main code and an always part can use the same function at the same time.
+ * Type("...") can write emoji.
+ * A line with a color gets its indent. "#decade" is a note and not a color. Press("+")
+   works. Small number signs (like the square sign) no longer break the check.
+ * No more wrong tip "These lines are the same" when only a color is different.
+ * stop at the end counts as a run. Functions that call themselves many times work, and
+   an error in them has its line number. An error in together: stops at once.
+ * Typing in macros of 10,000 lines is fast.
+ * Combos can also be written: Block a combo and Add combo (Alt+F4 would close the window).
+
+FIXED: the Detector
+ * The microphone and recorded sounds work (WaitForRecordedSound in a macro too). AutoKit said
+   that a library is missing, although it was there. When you change to other speakers or
+   headphones, it listens to the new ones. More kinds of microphones work.
+ * It follows a picture that gets a new name, and deleting a picture says where it is used.
+ * An empty "Check" box stays empty. Two detectors can use the same key.
+ * Changes count at once while it runs (on / off too). While one detector waits or runs a
+   macro, the others go on watching.
+ * "Every 5 minutes" fires once after the PC wakes up, not two times.
+ * "You come back" and "No input for" no longer take AutoKit's own clicks for yours. (Your
+   old "No input for" detectors stay as they were: "Own clicks" has the choice.)
+
+FIXED: the window, when pywebview draws it (not the .exe)
+ * Closing it could end in "Not responding".
+ * It could come back black after a recording or a search had made it step aside. Now it steps
+   aside in another way, and it repairs its picture if Windows loses it.
+ * Files can be saved there (Share, Export, Language .txt): you choose the place.
+
+FIXED: everything else
+ * Screen Finder: "Smooth" finds its way when Windows speeds up the mouse, and "By pixels"
+   when the mouse sensitivity of a game is high: it measures how far the mouse really goes.
+ * A second screen on the left: searches on "All screens" look at it, areas and spots can
+   have negative numbers there, and overlays can stay on it.
+ * AutoClicker says when it skipped clicks because the mouse was over AutoKit.
+ * AutoPress, the Detector and Screen Finder say so when they would press one of AutoKit's
+   own hotkeys. Digits and signs as a hotkey give the same warning as letters.
+ * A press of your hotkey could get lost while AutoKit pressed keys very fast. Now every press
+   counts.
+ * A hotkey without a key (like "Pick a spot"): buttons and hints say what to do. They said
+   "press no key", or nothing.
+ * "Put all keys back" puts all keys back. Shift alone is no hotkey. "Pick spot" ends when
+   you go to another page.
+ * A timer that starts a tool again and again ends with Esc.
+ * The stopwatch: Export says "Saved", a deleted line stays away, laps after 500 have the
+   right number.
+ * Pictures: damaged files are refused, 16-bit pictures work, long names stay different.
+ * Profiles: "Save as..." asks before it replaces one. "Load again" loads the chosen one
+   once more. Names that Windows does not allow (con) give the right message.
+ * Questions: Enter on Cancel cancels.
+ * A damaged settings file is kept, AutoKit uses the copy from the last good start, and it
+   tells you. Damaged stats or a damaged stopwatch history cannot stop it from starting.
+ * A run that was going on when AutoKit closed is in the stats.
+ * The color of a pixel: when Windows says no for a moment, AutoKit asks again. (A macro could
+   stop with "cannot read" there.)
+ * The window remembers its size and place, also when you close it while it is minimized, and it
+   opens on a screen that is really there. Cards go under each other in a narrow window.
+   "Same as Windows" follows Windows at once. Home shows when the stopwatch runs.
+ * AutoKit no longer jumps in front of your game after Screen Finder or a recording when you
+   had minimized it yourself.
+
 V2 - ON GITHUB
  * AutoKit V2 and AutoKit V1 basic are on GitHub: https://github.com/TheEternalCoder/AutoKit
    Each one as an app (one .exe: just run it) and as source code.

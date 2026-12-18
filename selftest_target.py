@@ -57,11 +57,11 @@ def main() -> None:
 
     def ready():
         out(k="ready", x=root.winfo_rootx(), y=root.winfo_rooty(), w=root.winfo_width(), h=root.winfo_height(),
-            pattern=[pat.winfo_rootx(), pat.winfo_rooty(), 60, 40])
+            pattern=[pat.winfo_rootx(), pat.winfo_rooty(), 60, 40], hwnd=int(root.wm_frame(), 16))
     root.after(300, ready)
 
     # the test can change the window, one line on stdin:
-    #   "move X Y"  /  "color #RRGGBB" (the background)  /  "title SOME TEXT"
+    #   "move X Y"  /  "color #RRGGBB" (the background)  /  "title SOME TEXT"  /  "raise" (it was minimized)
     import threading
 
     def recolor(c):
@@ -73,6 +73,11 @@ def main() -> None:
         root.title(text)
         root.after(150, lambda: out(k="changed"))
 
+    def come_back():
+        root.deiconify()
+        root.lift()
+        root.attributes("-topmost", True)
+
     def listen():
         for line in sys.stdin:
             parts = line.split()
@@ -83,6 +88,8 @@ def main() -> None:
                 root.after(0, recolor, parts[1])
             elif len(parts) >= 2 and parts[0] == "title":
                 root.after(0, retitle, line.strip()[6:])
+            elif parts == ["raise"]:
+                root.after(0, come_back)
             elif parts == ["text?"]:
                 root.after(0, lambda: out(k="text", v=box.get()))
             elif parts == ["clear"]:
