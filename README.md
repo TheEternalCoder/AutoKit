@@ -20,10 +20,12 @@
 
 | | The app (just run it) | The source code (Python) |
 |---|---|---|
-| **AutoKit V2** (newest, every tool) | [AutoKit_V2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/latest/download/AutoKit_V2_App.exe) | [AutoKit_V2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/latest/download/AutoKit_V2_Source.zip) |
-| **AutoKit V1 basic** (small and simple) | [AutoKit_V1_Basic_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/latest/download/AutoKit_V1_Basic_App.exe) | [AutoKit_V1_Basic_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/latest/download/AutoKit_V1_Basic_Source.zip) |
+| **AutoKit V2.1.0** (the newest: every tool, 52 fixes, macro blocks) | [AutoKit_V2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2_App.exe) | [AutoKit_V2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2_Source.zip) |
+| **AutoKit V2** (the first V2) | [AutoKit_V2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2/AutoKit_V2_App.exe) | [AutoKit_V2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2/AutoKit_V2_Source.zip) |
+| **AutoKit V1 basic** (small and simple) | [AutoKit_V1_Basic_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V1_Basic_App.exe) | [AutoKit_V1_Basic_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V1_Basic_Source.zip) |
 
 Needs **Windows 10 or 11**. The app is one file: download it and double-click it. Nothing to install.
+What changed in each version: [Releases](https://github.com/TheEternalCoder/AutoKit/releases).
 
 > **"Windows protected your PC"?** The app is not signed (signing costs money every year), so
 > Windows does not know it yet. Click **More info**, then **Run anyway**. Some antivirus programs
