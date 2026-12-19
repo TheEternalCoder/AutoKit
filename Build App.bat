@@ -1,5 +1,5 @@
 @echo off
-rem Builds the setup of AutoKit (like AutoKit_V2.2.0_App.exe) from these source files, then checks it.
+rem Builds the setup of AutoKit (like AutoKit_V2.2.1_App.exe) from these source files, then checks it.
 rem The finished .exe is put next to this file. "Build App.bat nopause" = no "press a key" at the end.
 cd /d "%~dp0"
 title Building AutoKit V2 App

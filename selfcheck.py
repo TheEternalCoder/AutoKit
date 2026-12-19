@@ -1,10 +1,10 @@
-"""AutoKit_V2.2.0_App.exe --check: does the built .exe have everything it needs?
+"""AutoKit_V2.2.1_App.exe --check: does the built .exe have everything it needs?
 
 "Build App.bat" runs it right after building. It does not open the window: it checks that
 every part of the app and every library loads inside the .exe, that the page files are in
 it, that the data folder can be written, that a helper process starts and answers, and
 that Microsoft Edge is there. The result goes into a text file next to the .exe
-("AutoKit_V2.2.0_App check.txt"); the exit code is 0 when everything is fine.
+("AutoKit_V2.2.1_App check.txt"); the exit code is 0 when everything is fine.
 
 From the source files:  python main_web.py --check [--out FILE]
 """

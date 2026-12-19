@@ -3,6 +3,12 @@ AutoKit - the history of version 2
 Version 2 was built stage by stage, each one tested on a real Windows PC with the
 self-test. This is what each stage added (newest first). The guide is in Guide.txt.
 
+V2.2.1 - THE LIST OF THE TOOLS OPENS AND CLOSES SMOOTHLY
+NEW
+ * The button at the top left (only the icons, or the names too) has a fast, smooth
+   animation now. It takes 0.2 seconds, and the icons stay where they are. Are animations
+   switched off in Windows (Settings > Accessibility > Visual effects)? Then there is none.
+
 V2.2.0 - A REAL APP OF YOUR PC, AND MUCH MORE ROOM FOR YOUR MACRO
 NEW
  * AUTOKIT IS INSTALLED NOW: double-click AutoKit_V2.2.0_App.exe once, and AutoKit gets its

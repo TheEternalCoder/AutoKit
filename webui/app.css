@@ -7,7 +7,7 @@
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, "DejaVu Sans Mono", monospace;
   --r-card: 12px; --r-control: 8px; --r-chip: 10px;
   --gap: 16px;
-  --sidebar-w: 232px;
+  --sidebar-w: 232px; --nav-time: .2s; --nav-ease: cubic-bezier(.3, 0, .1, 1);
   --status-h: 32px;
 }
 
@@ -103,7 +103,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   display: flex; flex-direction: column; padding: 16px 10px 12px; min-width: 0; overflow: hidden auto; scrollbar-width: none;
 }
 #sidebar > * { flex-shrink: 0; }
-.brand { display: flex; align-items: center; gap: 10px; padding: 0 0 16px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 0 16px; white-space: nowrap; }
 .nav-size {
   width: 42px; height: 34px; flex: none; display: grid; place-items: center; padding: 0; margin-right: -6px;
   border: 0; border-radius: var(--r-control); background: none; color: var(--text-dim); cursor: pointer;
@@ -117,12 +117,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .brand-mark svg { width: 23px; height: 23px; }
 .brand-name { font-weight: 700; font-size: 15px; white-space: nowrap; }
 .brand-version { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
-.nav-section { font-size: 11px; color: var(--text-faint); padding: 14px 12px 6px; text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; }
+.nav-section { position: relative; font-size: 11px; color: var(--text-faint); padding: 14px 12px 6px; text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; overflow: hidden; }
+.nav-section::after { content: ""; position: absolute; left: 12px; right: 12px; top: 18px; height: 1px; background: var(--border); opacity: 0; }
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav-item {
   position: relative; display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px;
   border: 0; background: none; border-radius: var(--r-control); color: var(--text-dim);
-  text-align: left; white-space: nowrap; cursor: pointer;
+  text-align: left; white-space: nowrap; cursor: pointer; overflow: hidden;
 }
 .nav-item:hover { background: var(--nav-hover); color: var(--text); }
 .nav-item.active { background: var(--nav-active); color: var(--text); }
@@ -130,16 +131,25 @@ button, input, select, textarea { font: inherit; color: inherit; }
   content: ""; position: absolute; left: 0; top: 11px; width: 3px; height: 18px; border-radius: 2px; background: var(--accent);
 }
 .nav-item svg { width: 18px; height: 18px; flex: none; }
-.nav-item .run-dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: none; }
+.nav-item .run-dot { position: absolute; right: 12px; top: 16.5px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: none; }
 .nav-item.running .run-dot { display: block; }
 .nav-spacer { flex: 1; }
 /* only the icons: the button at the top chose it, or the window is narrow (bat.applyNav) */
-[data-nav="small"] .brand-text, [data-nav="small"] .brand-mark, [data-nav="small"] .nav-label { display: none; }
+[data-nav="small"] .brand-text, [data-nav="small"] .brand-mark, [data-nav="small"] .nav-label { opacity: 0; visibility: hidden; }
 [data-nav="small"] .nav-size { width: 48px; margin: 0; }
-[data-nav="small"] .nav-section { position: relative; height: 34px; padding: 0; color: transparent; overflow: hidden; }     /* (as high as before: nothing jumps) */
-[data-nav="small"] .nav-section::after { content: ""; position: absolute; left: 12px; right: 12px; top: 18px; height: 1px; background: var(--border); }
-[data-nav="small"] .nav-item { justify-content: center; padding: 0; }
-[data-nav="small"] .nav-item .run-dot { position: absolute; right: 8px; top: 8px; }
+[data-nav="small"] .nav-section { color: transparent; }
+[data-nav="small"] .nav-section::after { opacity: 1; }
+[data-nav="small"] .nav-item { padding: 0 14.5px; }            /* (the icon is in the middle) */
+[data-nav="small"] .nav-item .run-dot { right: 8px; top: 8px; }
+/* From names to icons and back, everything glides to its new place. Only for this moment (bat.applyNav):
+   a window that is made narrower or goes to full size must not be slower because of it. */
+[data-nav-move] #app { transition: grid-template-columns var(--nav-time) var(--nav-ease); }
+[data-nav-move] .nav-item, [data-nav-move] .nav-size, [data-nav-move] .run-dot { transition: padding var(--nav-time) var(--nav-ease), width var(--nav-time) var(--nav-ease), margin var(--nav-time) var(--nav-ease),
+  right var(--nav-time) var(--nav-ease), top var(--nav-time) var(--nav-ease); }
+[data-nav-move] .brand-text, [data-nav-move] .brand-mark, [data-nav-move] .nav-label, [data-nav-move] .nav-section {
+  transition: opacity calc(var(--nav-time) * .7) ease-out, color calc(var(--nav-time) * .7) ease-out, visibility calc(var(--nav-time) * .7); }
+[data-nav-move] .nav-section::after { transition: opacity calc(var(--nav-time) * .3); }
+[data-nav-move][data-nav="small"] .nav-section::after, [data-nav-move][data-nav="full"] .nav-section { transition-delay: calc(var(--nav-time) * .3); }     /* first the one goes, then the other comes */
 
 #main { grid-row: 1; min-width: 0; min-height: 0; position: relative; }
 .page { position: absolute; inset: 0; display: none; flex-direction: column; min-height: 0; }
@@ -784,7 +794,7 @@ code.cmd { display: block; margin-top: 10px; padding: 10px 12px; border-radius: 
   background: color-mix(in srgb, var(--text) 4%, transparent); border: 1px solid var(--border); border-radius: 10px; white-space: pre; user-select: text; }
 @keyframes nudge { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
 .dialog.nudge { animation: nudge .16s 2; }
-@media (prefers-reduced-motion: reduce) { .dialog.nudge { animation: none; outline: 2px solid var(--accent); } }
+@media (prefers-reduced-motion: reduce) { :root { --nav-time: 0s; } .dialog.nudge { animation: none; outline: 2px solid var(--accent); } }
 
 .pic-used { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

@@ -307,9 +307,15 @@ const bat = {
      Without a choice ("") a narrow window shows only the icons; in a very narrow one there is
      never room for the names. */
   applyNav() {
-    const tight = innerWidth < 760;
+    const tight = innerWidth < 760, root = document.documentElement;
     this.navSmall = navSmall(this.data.sidebar);
-    document.documentElement.dataset.nav = this.navSmall ? "small" : "full";
+    const now = this.navSmall ? "small" : "full";
+    if (root.dataset.nav !== now) {              // it glides there (app.css): the rules for that are on only for this moment
+      root.toggleAttribute("data-nav-move", true);
+      clearTimeout(this._navMove);
+      this._navMove = setTimeout(() => root.toggleAttribute("data-nav-move", false), 400);
+      root.dataset.nav = now;
+    }
     const b = document.getElementById("nav-size");
     b.title = this.navSmall ? (tight ? "Make the window wider to see the names of the pages" : "Show the names of the pages") : "Show only the icons";
     b.setAttribute("aria-label", b.title);

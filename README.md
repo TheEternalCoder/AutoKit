@@ -20,12 +20,13 @@
 
 | | The app | The source code (Python) |
 |---|---|---|
-| **AutoKit V2.2.0** (the newest) | [AutoKit_V2.2.0_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.0/AutoKit_V2.2.0_App.exe) | [AutoKit_V2.2.0_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.0/AutoKit_V2.2.0_Source.zip) |
+| **AutoKit V2.2.1** (the newest) | [AutoKit_V2.2.1_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.1/AutoKit_V2.2.1_App.exe) | [AutoKit_V2.2.1_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.1/AutoKit_V2.2.1_Source.zip) |
+| AutoKit V2.2.0 | [AutoKit_V2.2.0_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.0/AutoKit_V2.2.0_App.exe) | [AutoKit_V2.2.0_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.0/AutoKit_V2.2.0_Source.zip) |
 | AutoKit V2.1.0 | [AutoKit_V2.1.0_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2.1.0_App.exe) | [AutoKit_V2.1.0_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2.1.0_Source.zip) |
 | AutoKit V2 (the first V2) | [AutoKit_V2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2/AutoKit_V2_App.exe) | [AutoKit_V2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2/AutoKit_V2_Source.zip) |
 | **AutoKit V1 basic** (small and simple) | [AutoKit_V1_Basic_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V1_Basic_App.exe) | [AutoKit_V1_Basic_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V1_Basic_Source.zip) |
 
-Needs **Windows 10 or 11**. **V2.2.0**: double-click the file and click **Install**; after a few seconds AutoKit opens. It needs no
+Needs **Windows 10 or 11**. **V2.2.0 and newer**: double-click the file and click **Install**; after a few seconds AutoKit opens. It needs no
 admin rights, and it updates an older version (your settings, macros and profiles stay). You can uninstall it whenever you want, in
 AutoKit's Settings or in Windows' Settings > Apps, and it leaves no files behind. The older versions and V1 basic need no
 installing: double-click the file and it runs. What changed in each version: [Releases](https://github.com/TheEternalCoder/AutoKit/releases).
@@ -64,9 +65,9 @@ Also: AFK mode (work only while your game is in front), profiles and macros as f
 of games where AutoKit stays off, 6 themes and 7 accent colors, a tray icon, stats with a chart, a first-run tour, and a
 self-test that checks the whole app on your own PC with the real mouse and keyboard.
 
-**New in V2.2.0:** AutoKit is installed like any other app and opens in half a second (before: 3), it has its own uninstall window, your macro has
+**New in V2.2:** AutoKit is installed like any other app and opens in half a second (before: 3), it has its own uninstall window, your macro has
 more than twice as much room (and a full-size button), Windows' own Save and Share windows, files that open with a double-click,
-and a sidebar with only icons if you want. The whole list is in [CHANGES.txt](CHANGES.txt).
+and a sidebar that gets small with one click (only the icons). The whole list is in [CHANGES.txt](CHANGES.txt).
 
 <p align="center">
   <img src="screenshots/macro.png" width="49%" alt="The Macro page">

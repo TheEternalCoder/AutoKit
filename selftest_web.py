@@ -265,15 +265,21 @@ def _front_program() -> str:
 def _front_kind() -> str:
     """The window in front: its program, its kind, and if it can be seen. (Not its title: that can be a name.)"""
     import ctypes
-    u, name, cloaked = ctypes.WinDLL("user32"), ctypes.create_unicode_buffer(120), ctypes.c_int(0)
+    u, name = ctypes.WinDLL("user32"), ctypes.create_unicode_buffer(120)
     u.GetForegroundWindow.restype = ctypes.c_void_p
     hwnd = u.GetForegroundWindow()
     if not hwnd:
         return "nothing"
     u.GetClassNameW(ctypes_ptr(hwnd), name, 120)
+    return f"{_front_program()} ({name.value}, {'can be seen' if _seen(hwnd) else 'hidden'})"
+
+
+def _seen(hwnd) -> bool:
+    """Can this window be seen? (Windows hides some of its own windows and does not close them.)"""
+    import ctypes
+    u, cloaked = ctypes.WinDLL("user32"), ctypes.c_int(0)
     ctypes.WinDLL("dwmapi").DwmGetWindowAttribute(ctypes_ptr(hwnd), 14, ctypes.byref(cloaked), 4)
-    seen = u.IsWindowVisible(ctypes_ptr(hwnd)) and not cloaked.value
-    return f"{_front_program()} ({name.value}, {'can be seen' if seen else 'hidden'}, no. {hwnd & 0xFFFFFFFF})"
+    return bool(u.IsWindow(ctypes_ptr(hwnd)) and u.IsWindowVisible(ctypes_ptr(hwnd)) and not cloaked.value)
 
 
 def focus_on(target, ms, button) -> None:
@@ -2733,17 +2739,28 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
         shot("home_chart")
     part("Share, Import and the chart", share)
 
-    # -- the button at the top left: only the icons, or the names too
+    # -- the button at the top left: only the icons, or the names too, and it glides there
     def sidebar():
         wide = lambda: js(window, "Math.round(document.getElementById('sidebar').getBoundingClientRect().width)")        # noqa: E731
-        js(window, "bat.data.sidebar = 'names'; bat.applyNav()")
+        js(window, "bat.data.sidebar = 'names'; bat.applyNav(); 0")
+        time.sleep(0.6)
+        js(window, "window.__wide = []; window.__wideEnd = false; (function tick(t) { __wide.push([t, document.getElementById('sidebar').getBoundingClientRect().width]);"
+                   " if (!__wideEnd && __wide.length < 5000) requestAnimationFrame(tick); })(performance.now()); 0")
         before = wide()
         click_on("#nav-size")
+        time.sleep(0.3)
         small = wide()
         shot("only_icons")
         click_on("#nav-size")
+        time.sleep(0.3)
         again = wide()
+        rows = js(window, "window.__wideEnd = true; window.__wide") or []
         check("the button at the top left: only the icons, and the names again (real clicks)", before > 200 and small < 80 and again == before, f"{before} -> {small} -> {again} px")
+        gaps = [b[0] - a[0] for a, b in zip(rows, rows[1:]) if small < b[1] < before]
+        if js(window, "matchMedia('(prefers-reduced-motion: reduce)').matches"):
+            info("... without an animation", "Windows is set to show none (Settings > Accessibility > Visual effects)")
+        else:
+            check("... and it glides there smoothly", len(gaps) >= 8 and max(gaps) < 60, f"{len(gaps)} frames on the way there and back, the longest {max(gaps, default=0):.0f} ms", warn=True)
     part("the sidebar", sidebar)
 
     # -- the code gets the page, and full size makes the window as big as the screen
@@ -2806,13 +2823,15 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
                 return check("Share: Windows' own Share window opens", False, f"{r.get('message')} {('| needs: pip install ' + r['need']) if r.get('need') else ''}", warn=True)
             time.sleep(2.0)                                   # (no picture of it: it can show the names of people)
             autokit = lambda: _user32().GetForegroundWindow() & 0xFFFFFFFF == ctl.window_hwnd & 0xFFFFFFFF      # noqa: E731
-            there = "" if autokit() else _front_kind()
-            if there:
-                tap(keyboard.Key.esc)
-                time.sleep(1.8)
-            check("Share: Windows' own Share window opens, Esc closes it, and the keyboard is back in AutoKit", there and autokit(),
-                  f"after {took:.1f} s | in front then: {there or 'AutoKit'} | after Esc: {'AutoKit' if autokit() else _front_kind()} | "
-                  f"it said: {[e.get('ev') for e in events]}", warn=True)
+            sheet, there, closed_by = _user32().GetForegroundWindow(), "" if autokit() else _front_kind(), ""
+            for way, close in (("Esc", lambda: tap(keyboard.Key.esc)), ("a click next to it", lambda: click_on("#sidebar .nav-section"))):
+                if there and not closed_by:
+                    close()
+                    time.sleep(1.5)
+                    closed_by = "" if _seen(sheet) else way
+            check("Share: Windows' own Share window opens and closes again, and the keyboard is back in AutoKit", there and closed_by and autokit(),
+                  f"after {took:.1f} s | in front then: {there or 'AutoKit'} | closed by: {closed_by or 'nothing'} | in front after it: "
+                  f"{'AutoKit' if autokit() else _front_kind()} | it said: {[e.get('ev') for e in events]}", warn=True)
         finally:
             ctl._share_event = real
             if ctl._share is not None:
