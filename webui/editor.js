@@ -522,11 +522,12 @@ class CodeEditor {
       if (e.key === "Escape") { e.preventDefault(); return this._closeSuggest(); }
       if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") this._closeSuggest();
     }
-    if (e.ctrlKey && !e.altKey && (e.key === "/" || e.code === "Slash")) { e.preventDefault(); return this._toggleNote(); }
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === "d" || e.key === "D")) { e.preventDefault(); return this._duplicate(); }
+    const ctrl = e.ctrlKey && !e.altKey ? ctrlKeyOf(e) : "";
+    if (ctrl === "/" || ctrl && e.code === "Slash") { e.preventDefault(); return this._toggleNote(); }
+    if (ctrl === "d" && !e.shiftKey) { e.preventDefault(); return this._duplicate(); }
     if (e.altKey && !e.ctrlKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); return this._moveLines(e.key === "ArrowUp" ? -1 : 1); }
     if (e.ctrlKey && e.key === " ") { e.preventDefault(); return this._suggest(); }
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "s" || e.key === "S")) {
+    if (ctrl === "s" && !e.shiftKey) {
       e.preventDefault(); this.onSave(); return;
     }
     if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); this.onCheck(); return; }

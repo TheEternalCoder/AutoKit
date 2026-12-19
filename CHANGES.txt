@@ -3,6 +3,20 @@ AutoKit - the history of version 2
 Version 2 was built stage by stage, each one tested on a real Windows PC with the
 self-test. This is what each stage added (newest first). The guide is in Guide.txt.
 
+V2.2.3 - WHAT AUTOKIT OPENS IS REALLY IN FRONT OF IT
+FIXED
+ * A folder, a web page or another window that AutoKit opens is now in front of AutoKit's window,
+   where you see it. V2.2.2 tried this too, but after a click with your own mouse Windows said
+   no, and the new window stayed behind AutoKit. Now AutoKit asks Windows in a better way, and
+   it looks if the new window is really over its own. If it is not, AutoKit lifts it up.
+ * The same for the "Open" and "Save as" windows, for the windows of the setup, for AutoKit's
+   own window (a click on its icon next to the clock, or when you start it a second time), and
+   for the macro command FocusWindow.
+ * On the Macro page, Ctrl+S, Ctrl+D and Ctrl+/ work with a Hebrew keyboard too, and in the
+   blocks also Ctrl+Z, Ctrl+Y, Ctrl+C and Ctrl+X. Before, you had to change to English first.
+   (The same for Russian, Greek and other languages with their own letters.)
+ * "Update now" waits a moment when a virus scanner still looks at the new file.
+
 V2.2.2 - BACKUPS, UPDATES WITH ONE CLICK, AND WINDOWS THAT COME TO THE FRONT
 NEW
  * BACKUP (Settings > Backup): "Save a backup..." puts everything into one .zip file: your

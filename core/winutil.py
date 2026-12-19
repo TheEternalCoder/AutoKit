@@ -26,9 +26,7 @@ def _user32():
     u.IsIconic.argtypes = [wintypes.HWND]
     u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     u.SetForegroundWindow.argtypes = [wintypes.HWND]
-    u.BringWindowToTop.argtypes = [wintypes.HWND]
     u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
     return u
 
 
@@ -42,25 +40,14 @@ def _title(u, hwnd) -> str:
     return buf.value
 
 
+def title_of(hwnd) -> str:
+    return _title(_user32(), hwnd) if IS_WINDOWS and hwnd else ""
+
+
 def to_front(hwnd) -> bool:
-    """Brings a window to the front, also while you use another program."""
-    u = _user32()
-    if u.SetForegroundWindow(hwnd):
-        return True
-    # Windows only lets the program the user is using take the front. The usual way
-    # around it: join that program's input for a moment, then ask again.
-    fg = u.GetForegroundWindow()
-    mine = windll.kernel32.GetCurrentThreadId()
-    theirs = u.GetWindowThreadProcessId(fg, None) if fg else 0
-    if theirs and theirs != mine:
-        u.AttachThreadInput(mine, theirs, True)
-        try:
-            u.BringWindowToTop(hwnd)
-            u.SetForegroundWindow(hwnd)
-        finally:
-            u.AttachThreadInput(mine, theirs, False)
-    time.sleep(0.05)
-    return u.GetForegroundWindow() == hwnd
+    """Brings a window to the front, over all others and with the keyboard, also while you use another program."""
+    from . import front
+    return front.bring(hwnd, 0.2)
 
 
 def front_window_box():

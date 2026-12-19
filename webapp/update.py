@@ -21,6 +21,8 @@ from pathlib import Path
 from core import installed, paths
 from core.versions import newer, numbers
 
+from .backup import _patient
+
 log = logging.getLogger(__name__)
 ASK = f"https://api.github.com/repos/{paths.AUTHOR}/AutoKit/releases/latest"
 PAGE = f"{paths.PROJECT_URL}/releases/latest"
@@ -249,7 +251,10 @@ class UpdateCheck:
             raise ValueError("The download is not complete. Try it again.")
         if self._setup_version(part).lower() != info["version"].lower():
             raise ValueError("The file from GitHub is not the right one.")
-        part.replace(file)
+        try:
+            _patient(part.replace, file)               # (a virus scanner may look at it first)
+        except OSError as exc:
+            raise ValueError(f"Another program holds the new file ({exc.strerror or exc}). Try it again.") from exc
         return file
 
     @staticmethod
@@ -265,6 +270,6 @@ class UpdateCheck:
     def _run_setup(self, file: Path) -> None:
         from core import front
         try:
-            front.open_in_front(lambda: installed.start_program([str(file), "--update"], tempfile.gettempdir()), self.ctl.window_hwnd)
+            front.open_in_front(lambda: _patient(installed.start_program, [str(file), "--update"], tempfile.gettempdir()), self.ctl.window_hwnd)
         except OSError as exc:
             raise ValueError(f"Windows did not start the setup ({exc.strerror or exc}).") from exc

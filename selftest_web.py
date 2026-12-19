@@ -237,6 +237,34 @@ def _save_window() -> bool:
     return name.value == "#32770" and pid.value == os.getpid()
 
 
+def _keyboard_in():
+    """The part of the window in front that gets the keys now (a text box, the web page), or None."""
+    import ctypes
+    from ctypes import wintypes
+
+    class INFO(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD)] + [(n, wintypes.HWND) for n in ("active", "focus", "capture", "menu", "move", "caret")] + [("rect", wintypes.RECT)]
+    u, info = ctypes.WinDLL("user32"), INFO(size=ctypes.sizeof(INFO))
+    u.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+    return info.focus if u.GetGUIThreadInfo(0, ctypes.byref(info)) else None               # (0: the window in front)
+
+
+def _name_box(text: str = None) -> str:
+    """What is in the "File name" box of Windows' window in front ("" if the keyboard is not in a text box).
+    With a text: that is written straight into the box first, without any keys."""
+    import ctypes
+    from ctypes import wintypes
+    u, box = ctypes.WinDLL("user32"), _keyboard_in()
+    u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_void_p]
+    kind, now = ctypes.create_unicode_buffer(80), ctypes.create_unicode_buffer(1000)
+    if not box or not u.GetClassNameW(wintypes.HWND(box), kind, 80) or kind.value != "Edit":
+        return ""
+    if text is not None:
+        u.SendMessageW(box, 0x000C, 0, ctypes.cast(ctypes.c_wchar_p(text), ctypes.c_void_p))                   # WM_SETTEXT
+    u.SendMessageW(box, 0x000D, 1000, now)                                                                     # WM_GETTEXT
+    return now.value
+
+
 def _close_save_windows() -> None:
     """None of them stays open (the page waits for it), wherever it is."""
     import ctypes
@@ -1480,15 +1508,20 @@ def typed(events) -> str:
     return "".join(e.get("ch") or "" for e in events if (e.get("ch") or "").isprintable())
 
 
+def layout_name(layout: int) -> str:
+    """Like "Hebrew (040D)"."""
+    import ctypes
+    buf = ctypes.create_unicode_buffer(100)
+    ctypes.windll.kernel32.GetLocaleInfoW(layout & 0xFFFF, 0x1001, buf, 100)       # LOCALE_SENGLANGUAGE
+    return f"{buf.value or 'unknown'} ({layout & 0xFFFF:04X})"
+
+
 def keyboard_layout() -> str:
-    """The keyboard layout of the window in front, like "Hebrew (040D)"."""
+    """The keyboard layout of the window in front."""
     try:
         import ctypes
         u = ctypes.windll.user32
-        hkl = u.GetKeyboardLayout(u.GetWindowThreadProcessId(u.GetForegroundWindow(), None)) & 0xFFFF
-        buf = ctypes.create_unicode_buffer(100)
-        ctypes.windll.kernel32.GetLocaleInfoW(hkl, 0x1001, buf, 100)       # LOCALE_SENGLANGUAGE
-        return f"{buf.value or 'unknown'} ({hkl:04X})"
+        return layout_name(u.GetKeyboardLayout(u.GetWindowThreadProcessId(u.GetForegroundWindow(), None)))
     except Exception as exc:
         return f"unknown ({exc})"
 
@@ -2847,20 +2880,78 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
         if not _save_window():
             return False
         time.sleep(0.6)
-        kb.press(keyboard.Key.ctrl); kb.press("a"); kb.release("a"); kb.release(keyboard.Key.ctrl)
-        time.sleep(0.1)
         from core import winutil
         old = winutil.get_clipboard()
-        winutil.set_clipboard(str(place))                     # (pasted: the same in every keyboard language)
-        kb.press(keyboard.Key.ctrl); kb.press(keyboard.KeyCode.from_vk(0x56)); kb.release(keyboard.KeyCode.from_vk(0x56)); kb.release(keyboard.Key.ctrl)
-        time.sleep(0.3)
+        winutil.set_clipboard(str(place))                     # (pasted, like a user: the same in every keyboard language)
+        ctrl("A")
+        ctrl("V")
+        end = time.perf_counter() + 1
+        while time.perf_counter() < end and _name_box() != str(place):
+            time.sleep(0.05)
+        winutil.set_clipboard(old or "")
+        if _name_box() != str(place):
+            note("the name of the file could not be pasted, so it is written straight into the box", f"{_name_box()!r} -> {_name_box(str(place))!r}")
+        time.sleep(0.2)
         if _save_window():
             tap(keyboard.Key.enter)
-        winutil.set_clipboard(old or "")
         return True
+
+    def ctrl(letter) -> None:
+        """Ctrl and a key, by the code of the key: a Hebrew keyboard has no letter "a"."""
+        key = keyboard.KeyCode.from_vk(ord(letter))
+        kb.press(keyboard.Key.ctrl); kb.press(key); kb.release(key); kb.release(keyboard.Key.ctrl)
+        time.sleep(0.15)
 
     def in_front() -> bool:
         return _user32().GetForegroundWindow() & 0xFFFFFFFF == own_window() & 0xFFFFFFFF
+
+    # -- Ctrl+D and Ctrl+S on the Macro page, with every keyboard language of this PC (in Hebrew the key S is another letter)
+    def ctrl_keys():
+        if sys.platform != "win32":
+            return
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.WinDLL("user32")
+        u.GetKeyboardLayout.restype = ctypes.c_void_p
+        u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        u.PostMessageW.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p]
+        installed = (ctypes.c_void_p * 20)()
+        count = u.GetKeyboardLayoutList(20, installed)
+        page = lambda: _keyboard_in() or own_window()                                               # noqa: E731 (the part with the web page)
+        now = lambda: u.GetKeyboardLayout(u.GetWindowThreadProcessId(page(), None)) or 0            # noqa: E731
+
+        def switch(language) -> bool:
+            """Like Alt+Shift, in AutoKit's window."""
+            if now() != language:
+                u.PostMessageW(page(), 0x0050, None, language)                                      # WM_INPUTLANGCHANGEREQUEST
+            end = time.perf_counter() + 1.5
+            while time.perf_counter() < end and now() != language:
+                time.sleep(0.05)
+            return now() == language
+        js(window, "bat.show('macro'); bat.pages.macro.setView('Code'); bat.pages.macro.showTab('')")
+        time.sleep(0.4)
+        before = js(window, "bat.pages.macro.editor.value")
+        click_on('[data-page="macro"] .ed-scroll', 0.5, 0.3)
+        time.sleep(0.2)
+        mine, works, left_out = now(), {}, []
+        try:
+            for language in dict.fromkeys([mine] + [h for h in installed[:count] if h]):
+                if not in_front() or not switch(language):
+                    left_out.append(layout_name(language))
+                    continue
+                js(window, "(() => { const e = bat.pages.macro.editor; e.value = 'Wait(1)\\nWait(2)'; e.ta.focus(); e.ta.setSelectionRange(0, 0); document.getElementById('status-msg').textContent = ''; })()")
+                time.sleep(0.1)
+                ctrl("D")
+                doubled = (js(window, "bat.pages.macro.editor.value") or "").count("Wait(1)") == 2
+                ctrl("S")
+                saved = wait_js(window, "document.getElementById('status-msg').textContent === 'Saved.'", 2)
+                works[layout_name(language)] = doubled and saved
+        finally:
+            back = switch(mine)
+            js(window, f"bat.pages.macro.editor.value = {json.dumps(before or '')}; void bat.pages.macro.saveNow(false)")
+        check("Ctrl+D and Ctrl+S on the Macro page work with each of your keyboard languages", bool(works) and all(works.values()),
+              ", ".join(f"{k}: {'yes' if v else 'NO'}" for k, v in works.items()) + (f" | not tried: {', '.join(left_out)}" if left_out else "") + ("" if back else " | your keyboard language could not be set back"))
+    part("the Ctrl keys", ctrl_keys)
 
     # -- only the icons: the name of a tool appears next to it at once. And the links at the top of Settings
     def tags():
@@ -2903,7 +2994,67 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
         check("the sounds for the start and the stop of a tool can be played (you hear them now)", all(0.1 < t < 3 for t in took), f"{took[0]:.2f} s and {took[1]:.2f} s", warn=True)
     part("the sounds", sounds)
 
-    # -- what AutoKit opens comes to the front: a real click on "Open the data folder" (that window is closed again)
+    # -- what AutoKit opens is in front: you see it over AutoKit's window, and it has the keyboard. (Windows lets a program do
+    #    much more after a click of a program than after a click of yours. So this test cannot see everything: click yourself, too)
+    def order_now(*names) -> str:
+        """The windows from the top to the bottom (only their programs, no titles)."""
+        from core import front, winutil
+        known = {own_window(): "AutoKit", **dict(names)}
+        return " > ".join(known.get(h) or winutil.program_of(h) or "?" for h in front.shown_windows()[:5]) + f" | keyboard: {known.get(front.foreground()) or winutil.program_of(front.foreground()) or 'nothing'}"
+
+    def small_window(start):
+        """A small window of another program, in the middle of AutoKit's. start(open it). Gives back (its handle, the program)."""
+        import subprocess
+        from core import winutil
+        left, top, right, bottom = frame_bounds()
+        code = (f"import tkinter; r = tkinter.Tk(); r.title('A window of the self-test'); r.geometry('360x160+{(left + right) // 2 - 180}+{(top + bottom) // 2 - 80}'); "
+                "r.after(15000, r.destroy); r.mainloop()")
+        made = []
+        start(lambda: made.append(subprocess.Popen([sys.executable, "-c", code], creationflags=0x08000000)))
+        end, hit = time.perf_counter() + 8, None
+        while time.perf_counter() < end and not hit:
+            hit = winutil.Desktop().find("A window of the self-test")
+            time.sleep(0.05)
+        return (hit[0] if hit else 0), (made[0] if made else None)
+
+    def windows_in_front():
+        if sys.platform != "win32":
+            return
+        from core import front
+        from webapp import desktop
+        js(window, "bat.show('settings')")
+        time.sleep(0.4)
+
+        def gone(program):
+            if program is not None:
+                program.kill()
+                program.wait(10)
+            time.sleep(0.4)
+            desktop.show(own_window())
+            time.sleep(0.4)
+        click_on(".page.shown .page-head h1")
+        how = []
+        hwnd, program = small_window(lambda open_it: how.append(front.open_in_front(open_it, own_window())))
+        time.sleep(0.5)
+        good, how_it_is = front.in_front(hwnd), order_now((hwnd, "the new window"))
+        gone(program)
+        check("a window that AutoKit opens is in front: you see it over AutoKit, and it has the keyboard", good, f"{how} | {how_it_is}")
+        # and AutoKit's own window, from behind another one
+        click_on(".page.shown .page-head h1")
+        hwnd, program = small_window(lambda open_it: front.open_in_front(open_it, own_window()))
+        ms.position = ((frame_bounds()[0] + frame_bounds()[2]) // 2, (frame_bounds()[1] + frame_bounds()[3]) // 2)
+        time.sleep(0.15)
+        ms.click(mouse.Button.left)
+        time.sleep(0.2)
+        behind = not front.in_front(own_window())
+        desktop.show(own_window())
+        time.sleep(0.3)
+        good, how_it_is = front.in_front(own_window()), order_now((hwnd, "the other window"))
+        gone(program)
+        check("AutoKit's own window comes to the front from behind another program", good, f"it was behind: {behind} | {how_it_is}")
+    part("windows in front", windows_in_front)
+
+    # -- the same for real: "Open the data folder" (that window is closed again)
     def data_folder():
         if sys.platform != "win32":
             return
@@ -2921,8 +3072,8 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
                 time.sleep(0.05)
             took = time.perf_counter() - t0
             time.sleep(0.5)
-            there, kind = _user32().GetForegroundWindow(), _front_kind()
-            check("the data folder opens in front of AutoKit, with the keyboard in it", bool(there) and front.is_folder_window(there), f"{how} after {took:.1f} s | in front: {kind}")
+            there = front.foreground()
+            check("the data folder opens in front: you see it over AutoKit, and it has the keyboard", bool(there) and front.is_folder_window(there) and front.in_front(there), f"{how} after {took:.1f} s | {order_now()}")
         finally:
             ctl.no_open, front.open_in_front = True, real
             for hwnd in front.shown_windows():

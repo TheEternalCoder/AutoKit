@@ -947,9 +947,9 @@ class BlocksView {
     const field = e.target.closest("input") || (!e.ctrlKey && !e.altKey && e.target.closest("select"));
     if (e.key === "Escape" && field) { e.preventDefault(); this.space.focus({preventScroll: true}); return; }
     if (e.key === "Enter" && field) { e.preventDefault(); field.blur(); this.space.focus({preventScroll: true}); return; }
-    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); return this.page.saveNow(true); }
+    if (e.ctrlKey && !e.altKey && ctrlKeyOf(e) === "s") { e.preventDefault(); return this.page.saveNow(true); }
     if (field || (e.target.closest("button") && !e.ctrlKey && !e.altKey && e.key !== "Delete")) return;
-    const k = e.key.toLowerCase(), id = this.sel, at = id && BlockCode.find(this.tree, id);
+    const k = e.ctrlKey ? ctrlKeyOf(e) : e.key.toLowerCase(), id = this.sel, at = id && BlockCode.find(this.tree, id);
     const done = () => { e.preventDefault(); e.stopPropagation(); };
     if (e.ctrlKey && !e.altKey) {
       if (k === "z" && !e.shiftKey) { done(); return this.back(this.undo, this.redo); }

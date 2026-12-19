@@ -1,4 +1,4 @@
-AutoKit V2 - the guide (version V2.2.2)
+AutoKit V2 - the guide (version V2.2.3)
 =======================================
 AutoKit clicks, presses keys, finds things on the screen and runs macros for you - in
 games and in any app. Everything is in one window, and every tool also has a hotkey
@@ -14,7 +14,7 @@ There are two versions:
 Each one comes as an app (one .exe file) and as source code (this folder).
 
 
-THE APP (AutoKit_V2.2.2_App.exe)
+THE APP (AutoKit_V2.2.3_App.exe)
 --------------------------------
  Double-click it and click Install. After a few seconds AutoKit opens. From then on you
  start it from the Start menu or the desktop. It needs Windows 10 or 11 and Microsoft Edge
@@ -38,7 +38,7 @@ FROM THE SOURCE CODE (this folder) - install once
  1. Python 3.10 or newer from python.org (AutoKit is tested with 3.14). When you
     install it, tick "Add python.exe to PATH".
  2. In a terminal, in this folder:   pip install -r requirements.txt
- Build App.bat makes AutoKit_V2.2.2_App.exe from this folder (with PyInstaller) and checks it.
+ Build App.bat makes AutoKit_V2.2.3_App.exe from this folder (with PyInstaller) and checks it.
 
 
 START
@@ -48,7 +48,7 @@ START
  Run SelfTest.bat    tests AutoKit on your PC with the real mouse and keyboard (about 5
                      minutes; close games first, and do not touch the mouse or
                      keyboard). The report is saved in data/selftest_web_report.zip.
- Build App.bat       makes AutoKit_V2.2.2_App.exe (one file to share), and checks it
+ Build App.bat       makes AutoKit_V2.2.3_App.exe (one file to share), and checks it
  The first start shows a short tour. Settings > About > "Show the tour again".
  The button at the top left shows only the icons of the tools, or their names too.
 
@@ -224,7 +224,7 @@ FOLDERS
             Timing, the tray, the local connection to the page
  webui/     the window itself: HTML, CSS and JavaScript, and the icon
  screenshots/  the pictures on the project page (README.md)
- setup_app.py  installs and uninstalls the app (it is in AutoKit_V2.2.2_App.exe)
+ setup_app.py  installs and uninstalls the app (it is in AutoKit_V2.2.3_App.exe)
  selfcheck.py  the check of the .exe ("Build App.bat" runs it)
  The history of version 2, stage by stage: CHANGES.txt
 

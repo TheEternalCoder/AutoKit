@@ -124,7 +124,7 @@ def unmaximize(hwnd) -> None:
 
 
 def show(hwnd) -> None:
-    """Our window in front, whatever it was doing."""
+    """Our window in front of all others, whatever it was doing."""
     if not (IS_WINDOWS and hwnd):
         return
     user32 = windll.user32

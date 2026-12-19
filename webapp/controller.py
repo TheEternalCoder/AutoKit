@@ -1339,8 +1339,8 @@ class AppController:
         return {"ok": True}
 
     def open_place(self, which: str) -> dict:
-        """Opens the data folder, the project page, the page of the newest version, the page of this
-        version or the license (only these; the page cannot open anything else). The focus goes there."""
+        """Opens the data folder, the project page, the page of the newest version, the page of this version or
+        the license (only these; the page cannot open anything else). Its window comes to the front."""
         from core import front
 
         from .update import PAGE
@@ -1358,13 +1358,16 @@ class AppController:
                 import webbrowser
                 webbrowser.open(target)
         if not getattr(self, "no_open", False):
-            self.open_in_front(start, front.is_folder_window if which == "data" else front.is_browser_window)
+            if which == "data":
+                self.open_in_front(start, front.is_folder_window, paths.data_dir().name)
+            else:
+                self.open_in_front(start, front.browser_window(), paths.APP_NAME)
         return {"ok": True}
 
-    def open_in_front(self, start, is_it=None):
-        """Something opens outside of AutoKit: its window gets the focus."""
+    def open_in_front(self, start, is_it=None, name=""):
+        """Something opens outside of AutoKit: its window comes to the front, over AutoKit's."""
         from core import front
-        return front.later(start, self.window_hwnd, is_it, lambda text: self.toast(f"It could not be opened: {text}", "error", 7000))
+        return front.later(start, self.window_hwnd, is_it, name, lambda text: self.toast(f"It could not be opened: {text}", "error", 7000))
 
     def set_window(self, hwnd) -> None:
         self.window_hwnd = hwnd
@@ -1419,8 +1422,8 @@ class AppController:
         if not self._choosing.acquire(blocking=False):
             return None
         try:
-            with front.Stage(self.window_hwnd):
-                return ask(self.window_hwnd)
+            front.watch(self.window_hwnd)
+            return ask(self.window_hwnd)
         finally:
             self._choosing.release()
             if self.window_hwnd:

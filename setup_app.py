@@ -1,6 +1,6 @@
 """The setup of AutoKit, and its uninstall window. One small program does both:
 
-  AutoKit_V2.2.2_App.exe  this program, with the whole app packed at its end: it installs AutoKit.
+  AutoKit_V2.2.3_App.exe  this program, with the whole app packed at its end: it installs AutoKit.
   Uninstall AutoKit.exe   this program alone, in the folder of the installed app: it removes AutoKit.
                           Windows' Settings > Apps and the button in AutoKit both start it.
 

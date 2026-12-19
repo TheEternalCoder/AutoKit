@@ -19,6 +19,10 @@ const ICONS = {
 const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ICONS.home}</svg>`;
 const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/* Which key was pressed together with Ctrl: "s" for Ctrl+S, in every keyboard language. (With a Hebrew, Russian or Greek
+   keyboard e.key is a letter of that language, also with Ctrl. keyCode is the key as Windows sees it: A to Z are 65 to 90.) */
+const ctrlKeyOf = e => e.keyCode >= 65 && e.keyCode <= 90 ? String.fromCharCode(e.keyCode + 32) : e.key.toLowerCase();
+
 function el(html) {
   const t = document.createElement("template");
   t.innerHTML = html.trim();
@@ -561,7 +565,7 @@ window.addEventListener("unhandledrejection", e => reportError(e.reason));
 document.addEventListener("keydown", e => {
   const k = e.key;
   const fkey = /^F\d{1,2}$/.test(k);          // F5 reload, F7 caret browsing, F3 find...
-  const ctrl = e.ctrlKey && !e.altKey && ["r", "R", "p", "P", "f", "F", "g", "G", "u", "U", "j", "J", "+", "-", "=", "0"].includes(k);
+  const ctrl = e.ctrlKey && !e.altKey && ["r", "p", "f", "g", "u", "j", "s", "+", "-", "=", "0"].includes(ctrlKeyOf(e));      // (Ctrl+S: the Macro page has its own)
   const nav = e.altKey && (k === "ArrowLeft" || k === "ArrowRight");
   if (fkey || ctrl || nav) e.preventDefault();
 }, true);

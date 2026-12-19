@@ -20,7 +20,8 @@
 
 | | The app | The source code (Python) |
 |---|---|---|
-| **AutoKit V2.2.2** (the newest) | [AutoKit_V2.2.2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.2/AutoKit_V2.2.2_App.exe) | [AutoKit_V2.2.2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.2/AutoKit_V2.2.2_Source.zip) |
+| **AutoKit V2.2.3** (the newest) | [AutoKit_V2.2.3_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.3/AutoKit_V2.2.3_App.exe) | [AutoKit_V2.2.3_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.3/AutoKit_V2.2.3_Source.zip) |
+| AutoKit V2.2.2 | [AutoKit_V2.2.2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.2/AutoKit_V2.2.2_App.exe) | [AutoKit_V2.2.2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.2/AutoKit_V2.2.2_Source.zip) |
 | AutoKit V2.2.1 | [AutoKit_V2.2.1_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.1/AutoKit_V2.2.1_App.exe) | [AutoKit_V2.2.1_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.1/AutoKit_V2.2.1_Source.zip) |
 | AutoKit V2.2.0 | [AutoKit_V2.2.0_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.0/AutoKit_V2.2.0_App.exe) | [AutoKit_V2.2.0_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.0/AutoKit_V2.2.0_Source.zip) |
 | AutoKit V2.1.0 | [AutoKit_V2.1.0_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2.1.0_App.exe) | [AutoKit_V2.1.0_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2.1.0_Source.zip) |

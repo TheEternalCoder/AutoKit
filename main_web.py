@@ -228,8 +228,7 @@ def run_edge(pusher, log, one, open_file="", waiting=False, loaded=None) -> int:
         hwnd = find_own_window(any_process=True, but=others)
         if hwnd:
             found(hwnd)
-            if not desktop.in_front(hwnd):
-                desktop.show(hwnd)
+            threading.Thread(target=desktop.show, args=(hwnd,), name="show-window", daemon=True).start()      # (in front: it may take a moment)
             break
         time.sleep(0.05)
     ctl.loop.call(ctl.apply_tray if waiting else ctl.start_hotkeys)

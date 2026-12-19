@@ -128,8 +128,8 @@ class Dialog:
                 for size in (0, 1):
                     if self._icon:
                         self._user.SendMessageW(hwnd, 0x0080, size, self._icon)     # WM_SETICON: for the taskbar
-                from .winutil import to_front
-                to_front(hwnd)                                                      # (it may have been started from AutoKit's window)
+                from . import front
+                front.bring_soon(hwnd)                                              # (it may have been started from AutoKit's window)
             if page.progress == "busy":
                 self._send(107, 1)                                                  # TDM_SET_PROGRESS_BAR_MARQUEE
             elif page.progress is not None:
