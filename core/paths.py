@@ -6,13 +6,14 @@ import sys
 from pathlib import Path
 
 APP_NAME = "AutoKit"
-VERSION = "V2.1.0"
+VERSION = "V2.2.0"
+SETUP_EXE = f"AutoKit_{VERSION}_App.exe"     # the file that people download ("Build App.bat" makes it)
 AUTHOR = "TheEternalCoder"
 PROJECT_URL = f"https://github.com/{AUTHOR}/AutoKit"
 LICENSE_NAME = "CC BY-NC-SA 4.0"
 LICENSE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/"
 
-# FROZEN: running as AutoKit_V2_App.exe (built with PyInstaller), not from the source files.
+# FROZEN: running as the .exe (built with PyInstaller), not from the source files.
 FROZEN = bool(getattr(sys, "frozen", False))
 # The app's own files (webui, icons): inside the .exe they are unpacked to a temporary folder.
 RES_DIR = Path(getattr(sys, "_MEIPASS", "") or Path(__file__).resolve().parent.parent)

@@ -12,6 +12,7 @@ import threading
 import time
 
 from core import paths
+from core.versions import newer, numbers
 
 log = logging.getLogger(__name__)
 ASK = f"https://api.github.com/repos/{paths.AUTHOR}/AutoKit/releases/latest"
@@ -19,19 +20,6 @@ PAGE = f"{paths.PROJECT_URL}/releases/latest"
 EVERY = 24 * 3600          # seconds between two questions
 AGAIN = 3 * 3600           # ... after one that did not work (no internet)
 FIRST_MS = 8000            # after the start: first the app, then this
-
-
-def numbers(text) -> tuple | None:
-    """"V2.1.0" -> (2, 1, 0), "v2" -> (2, 0, 0). None when it is not a version."""
-    number = r"(\d{1,2})(?:\.(\d{1,4}))?(?:\.(\d{1,4}))?"
-    text = str(text or "")
-    m = re.search(r"(?<![A-Za-z])[vV]\.?\s?" + number + r"(?!\d)", text) or re.fullmatch(rf"\s*{number}\s*", text)
-    return tuple(int(x or 0) for x in m.groups()) if m else None
-
-
-def newer(text, mine: str) -> bool:
-    a, b = numbers(text), numbers(mine)
-    return a is not None and b is not None and a > b
 
 
 def fetch() -> str:

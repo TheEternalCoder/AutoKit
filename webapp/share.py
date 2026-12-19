@@ -1,4 +1,8 @@
-"""Share and Import: a profile as one file (Name.autokit), for a friend or another PC.
+"""Save as, Share and Import: a profile as one file, for a friend or another PC.
+
+The ending says what is in a file: .ak and a letter for the page (Name.aka = AutoClicker, .akp =
+AutoPress, .akf = Screen Finder, .akd = Detector, .akm = Macro), or .akc = only the code of a macro.
+V2.1 called all of them Name.autokit: these still open.
 
 Share packs the settings together with everything they use: the pictures of the Image Library,
 the recorded sounds and your own keys. Private things stay out: the Discord link is never part
@@ -23,9 +27,12 @@ from core import keys, paths, profiles
 from core.imagelib import LibraryError, check_name, name_code, rename_code
 
 FORMAT = 1
-EXT = ".autokit"
 TOOLS = {"macro": "Macro", "detector": "Detector", "autoclicker": "AutoClicker", "autopress": "AutoPress",
          "screenfinder": "Screen Finder"}
+EXT = {"macro": ".akm", "detector": ".akd", "autoclicker": ".aka", "autopress": ".akp", "screenfinder": ".akf"}
+CODE_EXT = ".akc"                 # a macro's code: a text you can read (see code_file)
+OLD_EXT = ".autokit"              # every profile of V2.1
+CODE_TAIL = "#@autokit "          # the last line of a code file: the pictures, sounds and keys the code uses
 MAX_TEXT = 20 * 1024 * 1024       # (a call from the page can be 24 MB)
 MAX_SOUND = 11 * 32000            # samples: a recorded sound is at most 10 seconds
 PICTURE_REFS = re.compile(r'(?:SearchForImage|WaitForImage|MoveUntilTouch)\(\s*("(?:[^"\\]|\\.)*"|\d+)', re.I)
@@ -37,6 +44,11 @@ _DISCORD = re.compile(r"https?://(?:\w+\.)*discord(?:app)?\.com/api/(?:v\d+/)?we
 
 class ShareError(ValueError):
     """Something the user should read (shown as it is)."""
+
+
+def is_file_name(name) -> bool:
+    """Does a file have one of AutoKit's endings?"""
+    return str(name).lower().endswith((*EXT.values(), CODE_EXT, OLD_EXT))
 
 
 # ------------------------------------------------------------------------------ looking inside
@@ -168,11 +180,17 @@ def _home_fix():
     return lambda text: pattern.sub("~", text)
 
 
-def pack(ctl, tool_id: str, name: str, data: dict) -> dict:
-    """What the Share button needs: {"text": the file, "filename", "name", "inside": [lines], "notes": [lines]}."""
+def pack(ctl, tool_id: str, name: str, data: dict, code_only: bool = False) -> dict:
+    """A profile (or only the code of a macro) as a file: {"text": the file, "filename", "ext", "about": the
+    kind of file in words, "name", "inside": [lines], "notes": [lines], "special": a note you should see}."""
     if tool_id not in TOOLS or not isinstance(data, dict):
         raise ShareError("These settings cannot be shared.")
     name = profiles.good_name(name)
+    code_only = code_only and tool_id == "macro"
+    if code_only:
+        data = {"code": str(data.get("code") or "")}
+        if not data["code"].strip():
+            raise ShareError("There is no code in this macro yet.")
     data = complete(ctl, tool_id, data)
     notes = []
     if tool_id == "screenfinder":
@@ -184,14 +202,30 @@ def pack(ctl, tool_id: str, name: str, data: dict) -> dict:
     data = _walk(cleaned, home)
     if links:
         notes.append("A Discord link was taken out of it: a link like that is only for you.")
+    special = " ".join(notes)
     if data != cleaned:
         notes.append("Your user folder is written as ~ in it (so your Windows name is not in the file).")
     notes.append("Not in the file: your Discord link, your other settings and your other profiles.")
-    text = json.dumps({"autokit": FORMAT, "made_with": paths.VERSION, "tool": tool_id, "name": name, "data": data},
-                      ensure_ascii=False, indent=1)
+    if code_only:
+        text, ext, about = code_file(data), CODE_EXT, "AutoKit macro code"
+    else:
+        text = json.dumps({"autokit": FORMAT, "made_with": paths.VERSION, "tool": tool_id, "name": name, "data": data},
+                          ensure_ascii=False, indent=1)
+        ext, about = EXT[tool_id], f"AutoKit profile for {TOOLS[tool_id]}"
     if len(text.encode("utf-8")) > MAX_TEXT:
         raise ShareError("This is too big to share: the pictures in it are more than 20 MB together.")
-    return {"text": text, "filename": name + EXT, "name": name, "notes": notes, "inside": inside(tool_id, data)}
+    return {"text": text, "filename": name + ext, "ext": ext, "about": about, "name": name, "notes": notes,
+            "special": special, "inside": inside(tool_id, data)}
+
+
+def code_file(data: dict) -> str:
+    """A macro's code as a text: just the code, so you can read it (and change it) in any editor. The
+    pictures, sounds and keys it uses are in one last line, which is a note for the macro."""
+    uses = {k: data[k] for k in ("pictures", "sounds", "own_keys") if data.get(k)}
+    text = data["code"].rstrip() + "\n"
+    if uses:
+        text += CODE_TAIL + json.dumps({"autokit": FORMAT, "made_with": paths.VERSION, **uses}, ensure_ascii=False, separators=(",", ":")) + "\n"
+    return text
 
 
 def _pack_finder_picture(data: dict, notes: list) -> None:
@@ -211,32 +245,78 @@ def _pack_finder_picture(data: dict, notes: list) -> None:
 
 
 # ------------------------------------------------------------------------------ reading a file
-def unpack(text) -> dict:
-    """The content of a shared file, checked: {"tool", "name", "made_with", "data"}."""
-    wrong = "This is not an AutoKit file. Choose a file that was made with Share (its name ends with .autokit)."
+def name_of(filename, inner: str) -> str:
+    """The name of what is in a file: the one its file has now (you may have given it a new one), or
+    the one inside, when the file is only a second copy of it ("My farm (1).aka")."""
+    stem = re.sub(r"\.(ak[a-z]|autokit|txt|json)$", "", re.split(r"[\\/]", str(filename or ""))[-1], flags=re.I).strip()
+    once = re.sub(r"\s*\(\d{1,3}\)$", "", stem)
+    if not stem or inner and inner.lower() in (stem.lower(), once.lower()):
+        return inner
+    return profiles.clean_name(stem) or inner
+
+
+def _unpack_code(text: str, filename: str) -> dict:
+    """A code file (or any text that is the code of a macro)."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if re.search(r"[\x00-\x08\x0b\x0e-\x1f]", text) or text.count("\ufffd") > 3:
+        raise ShareError("This file is damaged: it is not a text.")
+    at = text.rfind(CODE_TAIL)
+    uses, made_with, broken = {}, "", False
+    if at == 0 or at > 0 and text[at - 1] == "\n":
+        code, tail = text[:at], text[at + len(CODE_TAIL):]
+        try:
+            uses = json.loads(tail)
+        except (ValueError, RecursionError):
+            uses = None
+        broken = not isinstance(uses, dict)
+        uses = uses if isinstance(uses, dict) else {}
+        made_with = _version_in(uses)
+    else:
+        code = text
+    if not code.strip():
+        raise ShareError("There is no code in this file.")
+    if len(code) > 2_000_000:
+        raise ShareError("This file is too big for a macro.")
+    return {"tool": "macro", "kind": "code", "name": name_of(filename, "") or "Shared macro", "made_with": made_with, "broken": broken,
+            "data": dict(_clean_uses(uses), code=code.rstrip() + "\n")}
+
+
+def _version_in(obj: dict) -> str:
+    """The AutoKit that made a file. Files of a newer format are refused."""
+    made_with = re.sub(r"[^\w. +-]", "", str(obj.get("made_with") or ""))[:20]
+    if isinstance(obj.get("autokit"), int) and obj["autokit"] > FORMAT:
+        raise ShareError(f"This file was made with a newer AutoKit{f' ({made_with})' if made_with else ''}. Update AutoKit to open it.")
+    return made_with
+
+
+def _clean_uses(data: dict) -> dict:
+    """The pictures, sounds and keys of a file, as far as they have the right form."""
+    out = {"own_keys": _clean_keys(data.get("own_keys"))}
+    for what in ("pictures", "sounds"):
+        out[what] = [p for p in data[what] if isinstance(p, dict)] if isinstance(data.get(what), list) else []
+    return {k: v for k, v in out.items() if v}
+
+
+def unpack(text, filename: str = "") -> dict:
+    """The content of a shared file, checked: {"tool", "kind": "profile" or "code", "name", "made_with", "data"}."""
+    wrong = "This is not an AutoKit file. Choose a file that was made with Share or Save as (its name ends with .ak and one more letter)."
     if not isinstance(text, str) or not text.strip():
         raise ShareError(wrong)
     if len(text) > MAX_TEXT:
         raise ShareError("This file is too big.")
+    if str(filename).lower().endswith((CODE_EXT, ".txt")) and not text.lstrip("\ufeff \r\n\t").startswith("{"):
+        return _unpack_code(text.lstrip("\ufeff"), filename)
     try:
         obj = json.loads(text.lstrip("﻿"))
     except (ValueError, RecursionError):
         raise ShareError(wrong) from None
     if not isinstance(obj, dict) or isinstance(obj.get("autokit"), bool) or not isinstance(obj.get("autokit"), int):
         raise ShareError(wrong)
-    made_with = re.sub(r"[^\w. +-]", "", str(obj.get("made_with") or ""))[:20]
-    if obj["autokit"] > FORMAT:
-        raise ShareError(f"This file was made with a newer AutoKit{f' ({made_with})' if made_with else ''}. Update AutoKit to open it.")
+    made_with = _version_in(obj)
     tool_id, data = obj.get("tool"), obj.get("data")
     if tool_id not in TOOLS or not isinstance(data, dict):
         raise ShareError("This file is damaged, or it is for a tool that this AutoKit does not have.")
-    data = {str(k): v for k, v in data.items() if k != "id"}
-    data["own_keys"] = _clean_keys(data.get("own_keys"))
-    for what in ("pictures", "sounds"):
-        data[what] = [p for p in data.get(what) or [] if isinstance(p, dict)] if isinstance(data.get(what), list) else []
-    for extra in ("own_keys", "pictures", "sounds"):
-        if not data[extra]:
-            del data[extra]
+    data = dict({str(k): v for k, v in data.items() if k not in ("id", "own_keys", "pictures", "sounds")}, **_clean_uses(data))
     if tool_id == "macro" and not isinstance(data.get("code"), str):
         raise ShareError("This file is damaged: there is no macro in it.")
     if tool_id == "detector":
@@ -244,7 +324,7 @@ def unpack(text) -> dict:
         if not data["rules"]:
             raise ShareError("This file is damaged: there is no detector in it.")
     name = profiles.clean_name(obj["name"].lstrip("./\\ ") if isinstance(obj.get("name"), str) else "") or f"Shared {TOOLS[tool_id]}"
-    return {"tool": tool_id, "name": name, "made_with": made_with, "data": data}
+    return {"tool": tool_id, "kind": "profile", "name": name_of(filename, name), "made_with": made_with, "data": data}
 
 
 def _clean_rules(rules) -> list:
@@ -435,15 +515,18 @@ def _is_windows(combo: str) -> bool:
     return False
 
 
-def look(text) -> dict:
+def look(text, filename: str = "") -> dict:
     """For the question before an import: what is in the file and what it can do."""
-    f = unpack(text)
+    f = unpack(text, filename)
     tool_id, data = f["tool"], f["data"]
     code = data["code"] if tool_id == "macro" else "\n\n".join(
         f"# {r.get('name') or 'Detector'}\n{a['code']}" for r in _rules(data) for a in _actions(r)
         if a.get("type") == "macro" and isinstance(a.get("code"), str)) if tool_id == "detector" else ""
-    return {"tool": tool_id, "tool_name": TOOLS[tool_id], "name": f["name"], "made_with": f["made_with"],
-            "inside": inside(tool_id, data), "code": code[:200_000], **does(tool_id, data)}
+    told = does(tool_id, data)
+    if f.get("broken"):
+        told["warn"].append("The last line of the file is damaged: the pictures, sounds and keys in it cannot be used. The code is fine.")
+    return {"tool": tool_id, "tool_name": TOOLS[tool_id], "kind": f["kind"], "name": f["name"], "made_with": f["made_with"],
+            "inside": inside(tool_id, data), "code": code[:200_000], **told}
 
 
 # ------------------------------------------------------------------------------ taking it in
@@ -535,14 +618,19 @@ def _same_sound(path: Path, clip) -> bool:
         return False
 
 
-def add(ctl, text) -> dict:
-    """Import: puts it into the profiles (under a free name)."""
-    f = unpack(text)
+def add(ctl, text, filename: str = "") -> dict:
+    """Import: puts it into the profiles (under a free name). The code of a macro is no profile: it
+    comes back as {"code"}, for a new tab."""
+    f = unpack(text, filename)
     problems: list = []
     data = adopt(ctl, f["tool"], f["data"], problems)
+    if f["kind"] == "code":
+        if data.get("own_keys"):
+            ctl.keys.import_missing(data["own_keys"])
+        return {"tool": "macro", "tool_name": "Macro", "kind": "code", "name": f["name"][:40], "code": data["code"], "problems": problems}
     taken = {n.lower() for n in profiles.list_profiles(f["tool"])}
     name, n = f["name"], 2
     while name.lower() in taken:
         name, n = f"{f['name'][:54]} ({n})", n + 1
     name = profiles.save_profile(f["tool"], name, data)
-    return {"tool": f["tool"], "tool_name": TOOLS[f["tool"]], "name": name, "problems": problems}
+    return {"tool": f["tool"], "tool_name": TOOLS[f["tool"]], "kind": "profile", "name": name, "problems": problems}

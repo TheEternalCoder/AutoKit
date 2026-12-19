@@ -17,6 +17,7 @@ from core import paths, storage
 log = logging.getLogger(__name__)
 IS_WINDOWS = sys.platform == "win32"
 FILE = "instance.json"          # which window belongs to this data folder
+OPEN = "open.json"              # a file that was double-clicked while AutoKit was open already
 WAIT = 6.0                      # seconds: an AutoKit that is just closing gets this long
 
 
@@ -68,6 +69,11 @@ class OnlyOne:
         except OSError:
             log.warning("Could not write %s", FILE)
 
+    def hand_over(self, file: str) -> None:
+        """A file that was double-clicked: the AutoKit that is open takes it (controller.look_for_file)."""
+        if file:
+            storage.write_json_atomic(os.path.join(str(self.folder), OPEN), {"file": os.path.abspath(file), "time": time.time()})
+
     def show_other(self) -> bool:
         """Brings the window of the other AutoKit to the front. False if it has none (yet)."""
         data = storage.read_json(os.path.join(str(self.folder), FILE), {})
@@ -82,13 +88,15 @@ class OnlyOne:
         return True
 
 
-def only_one(ask=None, sleep=time.sleep) -> OnlyOne | None:
+def only_one(ask=None, file: str = "", sleep=time.sleep) -> OnlyOne | None:
     """The lock when this start may go on, or None when it must end (the other window is
-    shown). `ask(text)` -> True: start anyway (the other one does not answer)."""
+    shown, and it takes the `file` that was double-clicked). `ask(text)` -> True: start anyway
+    (the other one does not answer)."""
     one = OnlyOne()
     end = time.monotonic() + WAIT
     while not one.take():
         if one.show_other():
+            one.hand_over(file)
             log.info("AutoKit is open already: its window was shown")
             return None
         if time.monotonic() > end:

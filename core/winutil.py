@@ -42,6 +42,27 @@ def _title(u, hwnd) -> str:
     return buf.value
 
 
+def to_front(hwnd) -> bool:
+    """Brings a window to the front, also while you use another program."""
+    u = _user32()
+    if u.SetForegroundWindow(hwnd):
+        return True
+    # Windows only lets the program the user is using take the front. The usual way
+    # around it: join that program's input for a moment, then ask again.
+    fg = u.GetForegroundWindow()
+    mine = windll.kernel32.GetCurrentThreadId()
+    theirs = u.GetWindowThreadProcessId(fg, None) if fg else 0
+    if theirs and theirs != mine:
+        u.AttachThreadInput(mine, theirs, True)
+        try:
+            u.BringWindowToTop(hwnd)
+            u.SetForegroundWindow(hwnd)
+        finally:
+            u.AttachThreadInput(mine, theirs, False)
+    time.sleep(0.05)
+    return u.GetForegroundWindow() == hwnd
+
+
 def front_window_box():
     """(left, top, right, bottom) of the window in front, without its invisible border, or None."""
     if not IS_WINDOWS:
@@ -203,23 +224,7 @@ class Desktop:
         u = _user32()
         if u.IsIconic(hwnd):
             u.ShowWindow(hwnd, 9)                    # SW_RESTORE
-        if u.SetForegroundWindow(hwnd):
-            return True
-        # Windows only lets the program the user is using take the front. The usual way
-        # around it: join that program's input for a moment, then ask again.
-        kernel32 = windll.kernel32
-        fg = u.GetForegroundWindow()
-        mine = kernel32.GetCurrentThreadId()
-        theirs = u.GetWindowThreadProcessId(fg, None) if fg else 0
-        if theirs and theirs != mine:
-            u.AttachThreadInput(mine, theirs, True)
-            try:
-                u.BringWindowToTop(hwnd)
-                u.SetForegroundWindow(hwnd)
-            finally:
-                u.AttachThreadInput(mine, theirs, False)
-        time.sleep(0.05)
-        return u.GetForegroundWindow() == hwnd
+        return to_front(hwnd)
 
     # -- the clipboard -------------------------------------------------------------------
     def set_clipboard(self, text: str) -> None:
@@ -239,6 +244,17 @@ def _open_clipboard(u):
 
 def set_clipboard(text: str) -> None:
     """Put text on the Windows clipboard. Raises OSError if it cannot."""
+    _to_clipboard(13, (str(text) + "\0").encode("utf-16-le"))           # CF_UNICODETEXT
+
+
+def set_clipboard_files(paths: list) -> None:
+    """Put files on the clipboard, like Ctrl+C in a folder: Ctrl+V then puts them into a chat, a mail, another folder."""
+    names = "\0".join(str(p) for p in paths) + "\0\0"
+    head = b"".join(v.to_bytes(4, "little") for v in (20, 0, 0, 0, 1))      # DROPFILES: the names begin at 20, they are Unicode
+    _to_clipboard(15, head + names.encode("utf-16-le"))                  # CF_HDROP
+
+
+def _to_clipboard(kind: int, data: bytes) -> None:
     if not IS_WINDOWS:
         raise OSError("The clipboard is only supported on Windows")
     import ctypes
@@ -254,7 +270,6 @@ def set_clipboard(text: str) -> None:
     user32.OpenClipboard.argtypes = [wintypes.HWND]
     user32.SetClipboardData.restype = wintypes.HANDLE
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
-    data = (str(text) + "\0").encode("utf-16-le")
     _open_clipboard(user32)
     try:
         user32.EmptyClipboard()
@@ -264,7 +279,7 @@ def set_clipboard(text: str) -> None:
         pointer = kernel32.GlobalLock(handle)
         ctypes.memmove(pointer, data, len(data))
         kernel32.GlobalUnlock(handle)
-        if not user32.SetClipboardData(13, handle):       # CF_UNICODETEXT
+        if not user32.SetClipboardData(kind, handle):
             kernel32.GlobalFree(handle)
             raise OSError("Could not copy")
     finally:

@@ -50,7 +50,11 @@ class _Server(ThreadingHTTPServer):
 
 class LocalServer:
     def __init__(self, api, pusher, on_gone=None):
-        self.api, self.pusher, self.on_gone = api, pusher, on_gone
+        """api: what the page may call. None: it comes later, and the page's calls wait for it."""
+        self._api, self.pusher, self.on_gone = api, pusher, on_gone
+        self._ready = threading.Event()
+        if api is not None:
+            self._ready.set()
         self.key = secrets.token_urlsafe(18)
         self._events: queue.Queue = queue.Queue()     # of the page that is connected now
         self._clients = 0
@@ -61,6 +65,21 @@ class LocalServer:
         self.port = self.httpd.server_address[1]
         self._thread = threading.Thread(target=self.httpd.serve_forever, name="local-server", daemon=True)
         self.first_client = threading.Event()
+
+    @property
+    def api(self):
+        self._ready.wait(30)
+        return self._api
+
+    @api.setter
+    def api(self, value) -> None:
+        self._api = value
+        self._ready.set()
+
+    @property
+    def connected(self) -> bool:
+        """Is the page there (right now)?"""
+        return self._clients > 0
 
     @property
     def url(self) -> str:
@@ -86,7 +105,9 @@ class LocalServer:
             old, self._events = self._events, queue.Queue()
             while True:
                 try:
-                    self._events.put(old.get_nowait())
+                    waiting = old.get_nowait()
+                    if waiting is not None:
+                        self._events.put(waiting)
                 except queue.Empty:
                     return self._events
 
@@ -183,12 +204,23 @@ def _handler(server: LocalServer):
             self.end_headers()
             mine = server._new_page()
             server._client(+1)
+
+            def until_it_goes():
+                """The page never sends anything here: when this ends, the page (or its window) is gone."""
+                try:
+                    self.connection.recv(1)
+                except OSError:
+                    pass
+                mine.put(None)
+            threading.Thread(target=until_it_goes, name="page-gone", daemon=True).start()
             try:
                 self.wfile.write(b": hello\n\n")
                 self.wfile.flush()
                 while mine is server._events:            # (a newer page took over: this one ends)
                     try:
                         data = mine.get(timeout=1)
+                        if data is None:
+                            break
                         self.wfile.write(b"data: " + data.encode() + b"\n\n")
                     except queue.Empty:
                         self.wfile.write(b": still here\n\n")  # once a second: notices a closed window

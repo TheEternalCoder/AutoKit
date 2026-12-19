@@ -69,13 +69,16 @@ class Pusher:
             gap = self._last + BATCH_GAP - time.monotonic()
             if gap > 0:
                 time.sleep(gap)  # more messages may arrive meanwhile: one batch
+            send = self._send
+            if send is None:
+                continue         # the page went away in this moment: they wait for the next one
             batch = self.take()
             if not batch:
                 continue
             self._last = time.monotonic()
             try:
                 data = json.dumps(batch)
-                self._send(data if getattr(self, "_raw", False) else "window.bat && bat.receive(" + data + ")")
+                send(data if getattr(self, "_raw", False) else "window.bat && bat.receive(" + data + ")")
             except Exception:
                 log.exception("Could not send %d message(s) to the page", len(batch))
 
@@ -97,6 +100,7 @@ class Api:
         if isinstance(info, dict) and info.get("ms"):
             log.info("Page ready after %.0f ms (page: %s ms)", (time.perf_counter() - self._ctl.t0) * 1000,
                      info.get("ms"))
+        self._call(self._ctl.page_ready)
         return True
 
     # -- settings ----------------------------------------------------------------------------
@@ -142,14 +146,20 @@ class Api:
     def profile_delete(self, tool_id, name):
         return self._call(self._ctl.profile_delete, tool_id, name)
 
-    def profile_share(self, tool_id, name, data):
-        return self._call(self._ctl.profile_share, tool_id, name, data)
+    def profile_share(self, tool_id, name, data, code_only=False):
+        return self._call(self._ctl.profile_share, tool_id, name, data, bool(code_only))
 
-    def share_look(self, text):
-        return self._ctl.share_look(text)              # (only reads the text it gets)
+    def share_window(self, name, text):
+        return self._ctl.share_window(str(name), str(text))      # (waits for Windows)
 
-    def share_add(self, text):
-        return self._call(self._ctl.share_add, text)
+    def share_copy(self, name, text):
+        return self._ctl.copy_file(str(name), str(text))
+
+    def share_look(self, text, filename=""):
+        return self._ctl.share_look(text, str(filename or ""))              # (only reads the text it gets)
+
+    def share_add(self, text, filename=""):
+        return self._call(self._ctl.share_add, text, str(filename or ""))
 
     # -- recording and the command list ------------------------------------------------------------
     # -- the Detector
@@ -169,6 +179,20 @@ class Api:
 
     def discord_test(self):
         return self._call(self._ctl.discord_test)
+
+    def uninstall(self):
+        return self._call(self._ctl.uninstall)
+
+    def clipboard_text(self):
+        """For Paste in the menu of a text box (only the window of pywebview needs it)."""
+        from core import winutil
+        try:
+            return {"ok": True, "text": winutil.get_clipboard()}
+        except OSError as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def window_full(self, on=True):
+        return self._call(self._ctl.window_full, bool(on))
 
     def windows_list(self):
         return self._ctl.windows_list()          # (asks Windows only: not on the app thread)
@@ -255,6 +279,9 @@ class Api:
 
     def macro_run(self, macro_id):
         return self._call(self._ctl.macro_run, str(macro_id))
+
+    def macro_code(self, macro_id):
+        return self._call(self._ctl.shelf.code_of, macro_id)
 
     def macro_keep(self, macro_id, why="", code=None):
         return self._call(self._ctl.shelf.keep, macro_id, str(why or "Kept"), code)

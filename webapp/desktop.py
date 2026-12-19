@@ -36,8 +36,9 @@ from core.winutil import get_clipboard, set_clipboard  # noqa: E402,F401  (kept 
 
 
 # ---------------------------------------------------------------------------- "Save as"
-def ask_where_to_save(hwnd, name: str, about: str, ext: str):
-    """Windows' own "Save as" window. The place you choose, or None when you cancel."""
+def ask_where_to_save(hwnd, name: str, about: str, ext: str, folder=None):
+    """Windows' own "Save as" window. The place you choose, or None when you cancel.
+    folder: where it opens (without it: where you saved the last time)."""
     import ctypes
     import re
     from ctypes import wintypes as w
@@ -56,7 +57,7 @@ def ask_where_to_save(hwnd, name: str, about: str, ext: str):
     path = ctypes.create_unicode_buffer(name, 4096)
     kinds = ctypes.create_unicode_buffer(f"{about} (*{ext})\0*{ext}\0All files (*.*)\0*.*\0\0")
     ask = OPENFILENAME(size=ctypes.sizeof(OPENFILENAME), owner=hwnd, filter=ctypes.cast(kinds, w.LPCWSTR), file=ctypes.cast(path, w.LPWSTR),
-                       file_max=4096, default_ext=ext.lstrip("."),
+                       file_max=4096, default_ext=ext.lstrip("."), folder=str(folder) if folder else None,
                        flags=0x00080000 | 0x2 | 0x4 | 0x8 | 0x800)       # the modern window, asks before it replaces a file, no "read only" box ...
     dialogs = windll.comdlg32
     dialogs.GetSaveFileNameW.argtypes = [ctypes.c_void_p]
@@ -99,6 +100,19 @@ def restore(hwnd) -> None:
         show(hwnd)
 
 
+def maximize(hwnd) -> bool:
+    """As big as the screen. True if it was not before (then `unmaximize` makes it smaller again)."""
+    if not (IS_WINDOWS and hwnd) or windll.user32.IsZoomed(hwnd):
+        return False
+    _command(hwnd, 0xF030)                                      # SC_MAXIMIZE
+    return bool(windll.user32.IsZoomed(hwnd))
+
+
+def unmaximize(hwnd) -> None:
+    if IS_WINDOWS and hwnd and windll.user32.IsZoomed(hwnd):
+        _command(hwnd, 0xF120)                                  # SC_RESTORE
+
+
 def show(hwnd) -> None:
     """Our window in front, whatever it was doing."""
     if not (IS_WINDOWS and hwnd):
@@ -116,6 +130,10 @@ def in_front(hwnd) -> bool:
 
 
 # ---------------------------------------------------------------------------- its place
+def exists(hwnd) -> bool:
+    return bool(IS_WINDOWS and hwnd and windll.user32.IsWindow(hwnd))
+
+
 def placement(hwnd):
     """{"rect": [left, top, right, bottom] of the window when it is not maximized,
     "maximized": bool, "minimized": bool} in real pixels, or None."""
@@ -229,6 +247,79 @@ def parse_result(line: str):
     if isinstance(value, list) and len(value) in (2, 4) and all(isinstance(v, int) for v in value):
         return tuple(value)
     return None
+
+
+# ---------------------------------------------------------------------------- sharing a file
+def share_file(name: str, text: str) -> Path:
+    """Writes a file that is going to be shared: in a folder of its own in the temporary folder, so it
+    keeps its name. The files of a few days ago go away."""
+    import shutil
+    import tempfile
+    import time
+    base = Path(tempfile.gettempdir()) / SHARE_FOLDER
+    base.mkdir(parents=True, exist_ok=True)
+    for old in base.iterdir():
+        try:
+            if time.time() - old.stat().st_mtime > 3 * 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+    path = Path(tempfile.mkdtemp(prefix="", dir=base)) / os.path.basename(str(name))
+    path.write_text(str(text), encoding="utf-8", newline="")
+    return path
+
+
+SHARE_FOLDER = "AutoKit share"
+
+
+class ShareWindow:
+    """Windows' own Share window, in its own small process (webapp/sharesheet.py).
+    on_event gets what happens in it: {"ev": "app", "name"}, {"ev": "done"}, {"ev": "cancelled"}."""
+
+    def __init__(self, on_event):
+        self.on_event = on_event
+        self._proc = None
+
+    def show(self, path, title: str, hwnd=None, wait: float = 12.0) -> dict:
+        """{"ok": True} once it is on the screen; {"ok": False, "message", "need"} when Windows cannot show it."""
+        self.stop()
+        flags = 0x08000000 if IS_WINDOWS else 0                 # CREATE_NO_WINDOW
+        try:
+            proc = subprocess.Popen(child_command("webapp.sharesheet", str(path), title, str(int(hwnd or 0))), cwd=APP_DIR,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=flags)
+        except OSError as exc:
+            return {"ok": False, "message": str(exc)}
+        self._proc = proc
+        first: dict = {}
+        there = threading.Event()
+
+        def read():
+            for line in proc.stdout:
+                try:
+                    ev = json.loads(line.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if not there.is_set():
+                    first.update(ev)
+                    there.set()
+                else:
+                    self.on_event(ev)
+            there.set()
+        threading.Thread(target=read, name="share-window", daemon=True).start()
+        there.wait(wait)
+        if first.get("ev") == "shown":
+            return {"ok": True}
+        self.stop()
+        log.warning("Windows' Share window did not open: %s", first.get("text") or "no answer")
+        return {"ok": False, "message": str(first.get("text") or "Windows did not answer."), "need": str(first.get("need") or "")}
+
+    def stop(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------- screen overlays

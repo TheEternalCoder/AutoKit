@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+from pathlib import Path
 
 from core import keys, paths, profiles, tools
 from core.events import EventBus
@@ -404,6 +405,8 @@ class AppController:
         self._hotkey_jobs: dict = {}
         self.window_hwnd = None       # our window (set by main_web once it is on screen)
         self.no_tour = False          # the self-test and the tests: no first-run tour
+        self._file_waiting = ""       # a file that was double-clicked, until the page is there
+        self._page_ready = False
         self.tray = None              # the icon in the taskbar corner (Windows)
         self.visible_page = None      # the page that is on screen (None = window hidden)
         self._pick = None             # (page, purpose) while waiting for F9
@@ -435,6 +438,8 @@ class AppController:
         self.mouse_listener_factory = pynput_mouse_listener
         from . import desktop
         self.clipboard = desktop.set_clipboard
+        self.clipboard_files = None   # tests: a pretend clipboard for files
+        self._share = None            # Windows' Share window (desktop.ShareWindow), made when needed
         self.discord_send = None      # tests: a pretend Discord
         from core import winutil
         self.front_title = winutil.Desktop().active_title      # () -> the title of the window in front
@@ -506,6 +511,8 @@ class AppController:
                 self.tray = None
             if self.overlay is not None:
                 self.overlay.cancel()
+            if self._share is not None:
+                self._share.stop()
             if self.recorder is not None:
                 self.hotkeys.set_recorder(None)
                 self.recorder.stop()
@@ -567,6 +574,7 @@ class AppController:
             "macros": self.shelf.state(),
             "macro_words": macro_words(),
             "macro_view": "blocks" if s.get("ui.macro_view") == "blocks" else "code",
+            "macro_out": _macro_out(s.get("ui.macro_out")),
             "screen": list(self.screen),
             "settings": dict({tid: t.load() for tid, t in self.tools.items() if tid != "macro"},
                              timing=self.timing.load()),
@@ -588,6 +596,7 @@ class AppController:
             "stats": self.stats.state(),
             "tour": not s.get("ui.tour_done") and not self.no_tour,
             "tray": s.get("ui.tray") is not False,
+            "sidebar": s.get("ui.sidebar") if s.get("ui.sidebar") in ("icons", "names") else "",
             "whole_screen": "all" if s.get("ui.whole_screen") == "all" else "main",
             "hotkey_table": self.hotkey_table(),
             "recording": self.recording,
@@ -1308,6 +1317,29 @@ class AppController:
         from . import desktop
         desktop.restore(self.window_hwnd)
 
+    def uninstall(self) -> dict:
+        """Settings > About: the uninstall window (the same one that Windows' Settings > Apps opens)."""
+        from core import installed
+        if not installed.is_installed_copy():
+            return {"ok": False, "folder": str(paths.APP_DIR), "data": str(paths.data_dir())}
+        import tempfile
+        try:
+            installed.start_program([str(paths.APP_DIR / installed.UNINSTALL_EXE)], tempfile.gettempdir())
+        except OSError as exc:
+            log.exception("The uninstall window could not start")
+            return {"ok": False, "message": f"The uninstall window could not open: {exc}"}
+        return {"ok": True}
+
+    def window_full(self, on: bool) -> bool:
+        """The Macro page in full size: our window as big as the screen, and back (only if it was not before)."""
+        from . import desktop
+        if on:
+            self._made_big = desktop.maximize(self.window_hwnd) or getattr(self, "_made_big", False)
+        elif getattr(self, "_made_big", False):
+            self._made_big = False
+            desktop.unmaximize(self.window_hwnd)
+        return True
+
     def windows_list(self) -> list:
         """The open windows, for the "Choose..." buttons: [{title, program}] (not AutoKit itself)."""
         from core import winutil
@@ -1569,33 +1601,111 @@ class AppController:
         return data
 
     # -- Share and Import (webapp/share.py) ------------------------------------------------------------
-    def profile_share(self, tool_id: str, name: str, data: dict) -> dict:
-        """The file for the Share button (the page saves it where you choose)."""
+    def profile_share(self, tool_id: str, name: str, data: dict, code_only: bool = False) -> dict:
+        """The file for Save as and Share: a profile, or only the code of a macro."""
         try:
-            return {"ok": True, **share.pack(self, tool_id, name, data)}
+            return {"ok": True, **share.pack(self, tool_id, name, data, bool(code_only))}
         except (ValueError, OSError) as exc:
             return {"ok": False, "message": str(exc)}
 
-    def share_look(self, text) -> dict:
+    def share_window(self, name: str, text: str) -> dict:
+        """Windows' own Share window for a file. (It waits for Windows: never on the app's thread.)"""
+        from . import desktop
+        if self._share is None:
+            self._share = desktop.ShareWindow(self._share_event)
+        try:
+            path = desktop.share_file(name, text)
+        except OSError as exc:
+            return {"ok": False, "message": str(exc)}
+        return self._share.show(path, path.stem, self.window_hwnd)
+
+    def _share_event(self, ev: dict) -> None:
+        if ev.get("ev") == "app":
+            log.info("The file goes to another app")
+        self.push({"t": "share", "ev": str(ev.get("ev")), "app": str(ev.get("name") or "")[:60]})
+
+    def copy_file(self, name: str, text: str) -> dict:
+        """The file on the clipboard: Ctrl+V puts it into a chat."""
+        from core import winutil
+
+        from . import desktop
+        try:
+            path = desktop.share_file(name, text)
+            (self.clipboard_files or winutil.set_clipboard_files)([str(path)])
+        except OSError as exc:
+            return {"ok": False, "message": f"It could not be copied: {exc}"}
+        return {"ok": True, "name": path.name}
+
+    # -- files that were double-clicked (Windows opens Name.aka, Name.akc ... with AutoKit)
+    def open_later(self, file: str) -> None:
+        """The file this start is for: the page gets it once it is there."""
+        self._file_waiting = str(file or "")
+
+    def page_ready(self) -> None:
+        file, self._file_waiting = self._file_waiting, ""
+        self._page_ready = True
+        if file:
+            self.open_file(file)
+
+    def look_for_file(self) -> None:
+        """Twice a second: was a file double-clicked while this AutoKit is open? (Its start left the name here.)"""
+        from .instance import OPEN
+        path = paths.data_dir() / OPEN
+        if not self._page_ready or not path.exists():
+            return
+        from core import storage
+        data = storage.read_json(path, {})
+        try:
+            path.unlink()
+        except OSError:
+            return
+        if isinstance(data, dict) and abs(time.time() - float(data.get("time") or 0)) < 60:
+            self.open_file(str(data.get("file") or ""))
+
+    def open_file(self, file: str) -> bool:
+        """The page looks into the file and asks what to do with it (like Import). Nothing starts."""
+        path = Path(file)
+        try:
+            if not share.is_file_name(path.name):
+                raise share.ShareError(f"AutoKit cannot open {path.name}.")
+            if path.stat().st_size > share.MAX_TEXT:
+                raise share.ShareError(f"{path.name} is too big.")
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError) as exc:
+            self.toast(str(exc) if isinstance(exc, share.ShareError) else f"{path.name} could not be read.", "error", 7000)
+            return False
+        log.info("A %s file was opened", path.suffix.lower())
+        self.push({"t": "open_file", "name": path.name, "text": text})
+        return True
+
+    def share_look(self, text, filename: str = "") -> dict:
         """What is in a shared file, before anything is taken from it."""
         try:
-            return {"ok": True, **share.look(text)}
+            return {"ok": True, **share.look(text, filename)}
         except ValueError as exc:
             return {"ok": False, "message": str(exc)}
 
-    def share_add(self, text) -> dict:
-        """Import, after the OK: it becomes a profile. Nothing starts."""
+    def share_add(self, text, filename: str = "") -> dict:
+        """Import, after the OK: it becomes a profile (code: a new macro). Nothing starts."""
         try:
-            r = share.add(self, text)
+            r = share.add(self, text, filename)
         except (ValueError, OSError) as exc:
             return {"ok": False, "message": str(exc)}
         self.library_changed()
-        log.info("Imported a profile for %s", r["tool"])
+        log.info("Imported a %s for %s", r["kind"], r["tool"])
         return {"ok": True, **r}
 
     def profile_delete(self, tool_id: str, name: str) -> list:
         profiles.delete_profile(tool_id, name)
         return profiles.list_profiles(tool_id)
+
+
+def _macro_out(value) -> dict:
+    """The panel below the code: {"tab": which one is open ("" = none), "h": its height (0 = the usual one)}."""
+    value = value if isinstance(value, dict) else {}
+    tab, h = value.get("tab"), value.get("h")
+    return {"tab": tab if tab in ("Problems", "Variables", "Log") else "",
+            "h": int(h) if isinstance(h, (int, float)) and not isinstance(h, bool) and 60 <= h <= 2000 else 0}
 
 
 def macro_words() -> dict:

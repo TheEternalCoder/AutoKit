@@ -253,6 +253,10 @@ class MacroShelf:
             out.append({"n": n, "t": v.get("t", 0), "why": str(v.get("why", "")), "lines": code.count("\n") + 1, "first": first[:60]})
         return out
 
+    def code_of(self, mid) -> str:
+        m = self.find(str(mid))
+        return m["code"] if m is not None else ""
+
     def version_code(self, mid, n) -> str:
         all_ = self.versions(mid)
         return all_[int(n)]["code"] if 0 <= int(n) < len(all_) else ""
