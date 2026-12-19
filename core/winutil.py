@@ -123,11 +123,15 @@ def _hidden(hwnd) -> bool:
 
 def is_autokit_window(hwnd, program_ok=("msedge.exe", "chrome.exe", "msedgewebview2.exe")) -> bool:
     """Is this (still) a window that shows AutoKit's page? Its title alone does not say it: a
-    File Explorer window of a folder called AutoKit has the same title."""
+    File Explorer window of a folder called AutoKit has the same title, and the setup window, too."""
     if not IS_WINDOWS or not hwnd:
         return False
-    from ctypes import wintypes
+    from ctypes import create_unicode_buffer, wintypes
     if not windll.user32.IsWindow(wintypes.HWND(hwnd)) or _title(_user32(), hwnd).strip() != "AutoKit":
+        return False
+    kind = create_unicode_buffer(40)
+    windll.user32.GetClassNameW(wintypes.HWND(hwnd), kind, 40)
+    if kind.value == "#32770":                       # (a window of Windows with a question: the setup, or a message)
         return False
     program = program_of(hwnd)
     return program in program_ok or program.startswith(("autokit", "python")) or not program

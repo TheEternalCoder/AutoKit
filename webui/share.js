@@ -4,7 +4,7 @@
 
 /* A question with facts under it. parts: [{head, lines, kind}], buttons: [{label, value, primary}],
    code: text to look at (folded). Gives the chosen value, or null. */
-function factsDialog(title, parts, buttons, {code = "", codeHead = "Show the code"} = {}) {
+function factsDialog(title, parts, buttons, {code = "", codeHead = "Show the code", check = ""} = {}) {
   return new Promise(resolve => {
     const back = el(`<div class="dialog-back"><div class="dialog facts" role="dialog"><h3>${esc(title)}</h3><div class="facts-body"></div><div class="row"></div></div></div>`);
     const body = back.querySelector(".facts-body"), row = back.querySelector(".row");
@@ -19,7 +19,9 @@ function factsDialog(title, parts, buttons, {code = "", codeHead = "Show the cod
       more.querySelector("pre").textContent = code;
       body.append(more);
     }
-    const done = v => { back.remove(); resolve(v); };
+    const box = check ? switchRow(check, false) : null;            // (then the answer is {value, checked})
+    if (box) body.append(box);
+    const done = v => { back.remove(); resolve(box && v !== null ? {value: v, checked: box.get()} : v); };
     for (const b of buttons) {
       const btn = el(`<button class="btn ${b.primary ? "btn-primary" : ""}">${esc(b.label)}</button>`);
       btn.onclick = () => done(b.value);

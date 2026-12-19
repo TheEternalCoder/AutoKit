@@ -150,6 +150,43 @@ def _delete_tree(path: str) -> None:
         pass
 
 
+# ------------------------------------------------------------------------------ "Start with Windows"
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_OFF = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"        # (the Task Manager can switch it off)
+
+
+def _run_value(path: str):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+            return winreg.QueryValueEx(key, "AutoKit")[0]
+    except OSError:
+        return None
+
+
+def starts_with_windows() -> bool:
+    if not IS_WINDOWS or not _run_value(RUN):
+        return False
+    off = _run_value(RUN_OFF)
+    return not (isinstance(off, bytes) and off and off[0] & 1)
+
+
+def set_start_with_windows(on: bool) -> bool:
+    """Puts AutoKit on Windows' own list of the programs that start with it, or takes it away. Started like that it
+    waits as the small icon next to the clock (main_web.py --wait). True: it is how you want it."""
+    import winreg
+    if on:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_WRITE) as key:
+            winreg.SetValueEx(key, "AutoKit", 0, winreg.REG_SZ, f'"{folder() / EXE}" --wait')
+    for path in (RUN_OFF,) if on else (RUN, RUN_OFF):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_WRITE) as key:
+                winreg.DeleteValue(key, "AutoKit")
+        except OSError:
+            pass
+    return starts_with_windows() == bool(on)
+
+
 # ------------------------------------------------------------------------------ the file types
 def register_files(where: Path) -> None:
     """A double-click on Name.aka, Name.akc ... opens it in AutoKit (which asks first, see webapp/share.py)."""

@@ -37,12 +37,11 @@ def tooltip(ctl) -> str:
 def command(ctl, cmd: int) -> None:
     """What a menu choice does (the app's thread)."""
     if cmd == ID_SHOW:
-        ctl.window_restore()
+        ctl.window_show()
     elif cmd == ID_STOP:
         ctl.emergency_stop()
     elif cmd == ID_QUIT:
-        from . import desktop
-        desktop.close(ctl.window_hwnd)
+        ctl.window_close()
     elif ID_TOOL <= cmd < ID_TOOL + len(tools.TOOLS):
         tool = ctl.tools.get(tools.TOOLS[cmd - ID_TOOL].id)
         if tool is not None:
@@ -80,6 +79,19 @@ class Tray:
         if self.ok and self._nid is not None:
             self._nid.szTip = tooltip(self.ctl)
             self._s.Shell_NotifyIconW(1, self._byref(self._nid))     # NIM_MODIFY
+
+    def try_again(self) -> None:
+        """While Windows starts, the taskbar may not be there yet."""
+        if not self.ok and self.hwnd and self._nid is not None:
+            self.ok = bool(self._s.Shell_NotifyIconW(0, self._byref(self._nid)))
+
+    def say(self, text: str) -> None:
+        """A message of Windows next to the icon (only while AutoKit has no window that could show it)."""
+        if self.ok and self._nid is not None:
+            self._nid.uFlags |= 0x10                                 # NIF_INFO
+            self._nid.szInfoTitle, self._nid.szInfo, self._nid.dwInfoFlags = "AutoKit", text[:255], 0x10 | 0x80      # no sound, quiet time
+            self._s.Shell_NotifyIconW(1, self._byref(self._nid))
+            self._nid.uFlags &= ~0x10
 
     # -- the tray thread ------------------------------------------------------------------------------
     def _run(self) -> None:
@@ -181,8 +193,8 @@ class Tray:
             if msg == 0x0111:                                              # WM_COMMAND (also from the self-test)
                 self._to_app(wparam & 0xFFFF)
                 return 0
-            if msg == self._taskbar_created and self._nid is not None:     # Explorer restarted: add it again
-                self._s.Shell_NotifyIconW(0, self._byref(self._nid))
+            if msg == self._taskbar_created and self._nid is not None:     # Explorer restarted (or Windows just starts): add it again
+                self.ok = bool(self._s.Shell_NotifyIconW(0, self._byref(self._nid)))
                 return 0
             if msg == 0x0002:                                              # WM_DESTROY
                 if self._nid is not None:

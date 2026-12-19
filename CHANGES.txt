@@ -3,6 +3,39 @@ AutoKit - the history of version 2
 Version 2 was built stage by stage, each one tested on a real Windows PC with the
 self-test. This is what each stage added (newest first). The guide is in Guide.txt.
 
+V2.2.2 - BACKUPS, UPDATES WITH ONE CLICK, AND WINDOWS THAT COME TO THE FRONT
+NEW
+ * BACKUP (Settings > Backup): "Save a backup..." puts everything into one .zip file: your
+   settings, macros, profiles, pictures and statistics. "Load a backup..." puts everything
+   from such a file back, also from the one that the uninstall window saved. First AutoKit
+   shows what is in it. Then it closes and opens again by itself. If you want, it deletes
+   the .zip file after it (into the recycle bin), and for one day you can undo it all.
+ * UPDATE NOW: the note about a new version has this button. It downloads the new version from
+   GitHub, checks it and installs it, so you do not need the browser any more. Nothing is
+   downloaded before you click. (From V2.2.1 to this version you still download the file.)
+   After an update, a note says so, with a link to what is new.
+ * WHAT AUTOKIT OPENS COMES TO THE FRONT: a folder, a web page or the uninstall window is in
+   front now, and the keyboard is in it. Before, it stayed behind AutoKit's window.
+ * START WITH WINDOWS (Settings > Start and sounds, off at first): AutoKit then waits as the
+   small icon next to the clock. The hotkeys work at once, and a click on the icon opens the
+   window. The X of the window still closes AutoKit completely.
+ * A SHORT SOUND when a tool starts and when it stops (Settings > Start and sounds, off at
+   first). Good for games in full screen, where you cannot see if your hotkey worked.
+ * ONLY THE ICONS: the name and the hotkey of a tool appear next to its icon at once.
+ * Settings has links at the top that go to Hotkeys, Keys, Backup and so on. AutoKit opens on
+   the page where you were the last time, and the pages appear smoothly.
+
+FIXED
+ * A backup of the statistics that was copied into the data folder while AutoKit was open was
+   lost, because AutoKit writes its own when it closes. "Load a backup..." takes care of that.
+ * After an update AutoKit could say "Another AutoKit is open too", although that was only the
+   window of its own setup.
+ * AutoKit was closed and opened again very quickly: its new window could get lost, because
+   Microsoft Edge was still closing the old one. It is opened once more then.
+ * Settings: the names of the themes touched the line below them.
+ * Image Library: the letters in the search box were too big, and "No pictures yet" was
+   squeezed into a narrow column.
+
 V2.2.1 - THE LIST OF THE TOOLS OPENS AND CLOSES SMOOTHLY
 NEW
  * The button at the top left (only the icons, or the names too) has a fast, smooth

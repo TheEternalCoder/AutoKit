@@ -2423,7 +2423,8 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
     the cooldown, emoji, the smooth mouse) and the new things (macro blocks with a real drag,
     several macros with their own hotkeys, AFK mode, "only while this window is in front",
     the Test button, Share and Import, the games list, the chart on Home; the button for the
-    sidebar, the big code, Windows' Share window, files that are double-clicked)."""
+    sidebar, the big code, Windows' Share window, files that are double-clicked; V2.2.2: backups,
+    what AutoKit opens is in front, AutoKit next to the clock, the name tags and the sounds)."""
     TITLE = "self-test target"
 
     def part(name, fn):
@@ -2838,6 +2839,263 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
                 ctl._share.stop()
     part("the Share window", share_window)
 
+    def choose_there(place) -> bool:
+        """One of Windows' own "Save as" or "Open" windows comes: this file. Gives back if it came (in front)."""
+        end = time.perf_counter() + 6
+        while time.perf_counter() < end and not _save_window():
+            time.sleep(0.1)
+        if not _save_window():
+            return False
+        time.sleep(0.6)
+        kb.press(keyboard.Key.ctrl); kb.press("a"); kb.release("a"); kb.release(keyboard.Key.ctrl)
+        time.sleep(0.1)
+        from core import winutil
+        old = winutil.get_clipboard()
+        winutil.set_clipboard(str(place))                     # (pasted: the same in every keyboard language)
+        kb.press(keyboard.Key.ctrl); kb.press(keyboard.KeyCode.from_vk(0x56)); kb.release(keyboard.KeyCode.from_vk(0x56)); kb.release(keyboard.Key.ctrl)
+        time.sleep(0.3)
+        if _save_window():
+            tap(keyboard.Key.enter)
+        winutil.set_clipboard(old or "")
+        return True
+
+    def in_front() -> bool:
+        return _user32().GetForegroundWindow() & 0xFFFFFFFF == own_window() & 0xFFFFFFFF
+
+    # -- only the icons: the name of a tool appears next to it at once. And the links at the top of Settings
+    def tags():
+        js(window, "bat.data.sidebar = 'icons'; bat.applyNav(); bat.show('home')")
+        time.sleep(0.6)
+        seen = []
+        for page in ("autoclicker", "timing"):
+            ms.position = screen_point(window, f'.nav-item[data-page="{page}"]')
+            time.sleep(0.3)
+            seen.append(js(window, "(() => { const t = document.querySelector('.nav-tag'); return t && !t.hidden ? t.innerText.replace(/\\s+/g, ' ') : '' })()"))
+        shot("name_tag")
+        click_on('.nav-item[data-page="settings"]')
+        time.sleep(0.5)
+        gone = js(window, "document.querySelector('.nav-tag').hidden")
+        check("only the icons: the name and the hotkey of a tool are next to its icon at once", seen[0].startswith("AutoClicker") and seen[1].startswith("Timing") and gone, f"{seen}, after a click: {'gone' if gone else 'still there'}")
+        click_on(".jump button:nth-child(5)")
+        time.sleep(0.6)
+        where = js(window, "(() => { const r = document.querySelector('.set-row.load').getBoundingClientRect(); return [r.top, r.bottom, innerHeight]; })()") or [0, 0, 0]
+        shot("settings_backup")
+        check("the links at the top of Settings go to their card", 40 < where[0] and where[1] < where[2], f"Load a backup is at {where[0]:.0f} to {where[1]:.0f} of {where[2]:.0f} px")
+        js(window, "bat.data.sidebar = 'names'; bat.applyNav(); 0")
+        time.sleep(0.4)
+    part("the name tags", tags)
+
+    # -- the short sounds
+    def sounds():
+        if sys.platform != "win32":
+            return
+        import winsound
+        from core import blip
+        took = []
+        for which in ("start", "stop"):
+            t0 = time.perf_counter()
+            try:
+                winsound.PlaySound(blip.sound(which), winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+            except RuntimeError as exc:
+                return info("the sounds for the start and the stop of a tool", f"Windows could not play them (no speaker?): {exc}")
+            took.append(time.perf_counter() - t0)
+            time.sleep(0.4)
+        check("the sounds for the start and the stop of a tool can be played (you hear them now)", all(0.1 < t < 3 for t in took), f"{took[0]:.2f} s and {took[1]:.2f} s", warn=True)
+    part("the sounds", sounds)
+
+    # -- what AutoKit opens comes to the front: a real click on "Open the data folder" (that window is closed again)
+    def data_folder():
+        if sys.platform != "win32":
+            return
+        from core import front
+        from webapp import desktop
+        how, real, before = [], front.open_in_front, set(front.shown_windows())
+        front.open_in_front = lambda *a, **k: how.append(real(*a, **k)) or how[-1]
+        js(window, "bat.show('settings')")
+        time.sleep(0.4)
+        ctl.no_open = False
+        try:
+            click_on('[data-page="settings"] .open-data')
+            t0 = time.perf_counter()
+            while time.perf_counter() - t0 < 12 and not how:
+                time.sleep(0.05)
+            took = time.perf_counter() - t0
+            time.sleep(0.5)
+            there, kind = _user32().GetForegroundWindow(), _front_kind()
+            check("the data folder opens in front of AutoKit, with the keyboard in it", bool(there) and front.is_folder_window(there), f"{how} after {took:.1f} s | in front: {kind}")
+        finally:
+            ctl.no_open, front.open_in_front = True, real
+            for hwnd in front.shown_windows():
+                if hwnd not in before and front.is_folder_window(hwnd):
+                    _user32().PostMessageW(ctypes_ptr(hwnd), 0x0010, 0, 0)            # WM_CLOSE: only the one that this test opened
+            time.sleep(0.6)
+            desktop.show(own_window())
+            time.sleep(0.4)
+    part("the data folder", data_folder)
+
+    # -- Settings > Backup with Windows' own "Save as" and "Open" windows
+    def backup_windows():
+        if sys.platform != "win32":
+            return
+        from webapp import backup
+        place = Path(tempfile.mkdtemp(prefix="bat_selftest_backup_")) / "Self-test backup.zip"
+        js(window, "bat.show('settings')")
+        time.sleep(0.4)
+        try:
+            click_on('[data-page="settings"] .set-row.save .btn')
+            shown = choose_there(place)
+            end = time.perf_counter() + 6
+            while time.perf_counter() < end and not place.is_file():
+                time.sleep(0.1)
+            time.sleep(0.6)
+            look = backup.look(place) if place.is_file() else {}
+            check("Save a backup: Windows' \"Save as\" window is in front, and everything is in the file", shown and look.get("all"), f"the window came: {shown} | in front after it: {'AutoKit' if in_front() else _front_kind()} | {look.get('words')}")
+            if not look:
+                return
+            click_on('[data-page="settings"] .set-row.load .btn')
+            shown = choose_there(place)
+            asked = wait_js(window, "!!document.querySelector('.dialog.facts') && document.querySelector('.dialog.facts h3').textContent.includes('Load this backup')", 5)
+            time.sleep(0.4)
+            front_again = in_front()
+            shot("load_backup")
+            js(window, "(b => b && b.click())(document.querySelector('.dialog.facts .btn:not(.btn-primary)'))")
+            check("Load a backup: Windows' \"Open\" window is in front, then AutoKit asks first", shown and asked, f"the window came: {shown} | AutoKit asked: {asked} | in front after it: {'AutoKit' if front_again else _front_kind()}")
+        finally:
+            _close_save_windows()
+            time.sleep(0.3)
+            shutil.rmtree(place.parent, ignore_errors=True)
+    part("the backup windows", backup_windows)
+
+    # -- a copy of AutoKit with data of its own: a backup is loaded and AutoKit opens again by itself, and the start with Windows
+    def copy_of_autokit(settings) -> Path:
+        top = Path(tempfile.mkdtemp(prefix="bat_selftest_copy_")).resolve() / "AutoKit"
+        shutil.copytree(HERE, top, ignore=shutil.ignore_patterns("data", "build", "dist", "__pycache__", ".git", "*.zip", "screenshots", "AutoKit_*"))
+        (top / "data").mkdir()
+        (top / "data" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        return top
+
+    def new_window(before, seconds=25):
+        from core import winutil
+        end = time.perf_counter() + seconds
+        while time.perf_counter() < end:
+            hwnd = next((h for h in winutil.autokit_windows() if h not in before), None)
+            if hwnd:
+                return hwnd
+            time.sleep(0.1)
+        return None
+
+    def it_ended(top, seconds=12) -> bool:
+        """Nobody has the data folder of the copy any more."""
+        from webapp import instance
+        one, end = instance.OnlyOne(top / "data"), time.perf_counter() + seconds
+        while time.perf_counter() < end:
+            if one.take():
+                import ctypes
+                ctypes.WinDLL("kernel32").CloseHandle(ctypes_ptr(one._handle))
+                return True
+            time.sleep(0.1)
+        return False
+
+    def read(path) -> dict:
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def errors_of(top) -> list:
+        log = top / "data" / "logs" / "app.log"
+        return [x for x in (log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else []) if " ERROR " in x][:2]
+
+    def run_copy(top, *args):
+        import subprocess
+        return subprocess.Popen([sys.executable, *args], cwd=str(top), creationflags=0x08000000, env=dict(os.environ, BAT_WINDOW="edge" if window.mode != "pywebview" else "webview"))
+
+    def real_backup():
+        if sys.platform != "win32":
+            return
+        from core import paths, winutil
+        from webapp import backup
+        settings = {"version": 2, "ui": {"tour_done": True, "sidebar": "icons"}, "updates": {"on": False, "seen": paths.VERSION}, "appearance": {"theme": "dark", "accent": "blue"}}
+        top, before = copy_of_autokit(settings), set(winutil.autokit_windows())
+        zf = top.parent / "AutoKit self-test (you can delete this).zip"
+        with zipfile.ZipFile(zf, "w") as z:
+            z.writestr("Read me.txt", backup.README.format(version=paths.VERSION, day=time.strftime("%Y-%m-%d"), more=""))
+            z.writestr("AutoKit data/settings.json", json.dumps(dict(settings, appearance={"theme": "sand", "accent": "blue"})))
+            z.writestr("AutoKit data/stats.json", json.dumps({"tools": {"autoclicker": {"runs": 3, "seconds": 60, "count": 4321}}}))
+        code = (f"import sys, threading, time; sys.path.insert(0, {str(top)!r})\n"
+                "import main_web\nfrom webapp import controller\nreal = controller.AppController.set_window\n"
+                "def set_window(self, hwnd):\n    real(self, hwnd)\n    if hwnd and not hasattr(self, 'went'):\n        self.went = True\n        threading.Thread(target=go, args=(self,), daemon=True).start()\n"
+                f"def go(self):\n    time.sleep(2.5)\n    self.ask_open = lambda *a: {str(zf)!r}\n    self.backup_open()\n    self.backup_load(True)\n"
+                "controller.AppController.set_window = set_window\nsys.exit(main_web.entry([]))\n")
+        first = second = None
+        app = run_copy(top, "-c", code)
+        try:
+            first = new_window(before)
+            end = time.perf_counter() + 20
+            while first and time.perf_counter() < end and _user32().IsWindow(ctypes_ptr(first)):
+                time.sleep(0.05)
+            closed = time.perf_counter()
+            second = new_window(before | {first}) if first else None
+            took = time.perf_counter() - closed
+            time.sleep(2.5)
+            front = bool(second) and _user32().GetForegroundWindow() & 0xFFFFFFFF == second & 0xFFFFFFFF
+            shot("backup_loaded")
+            if second:
+                _user32().PostMessageW(ctypes_ptr(second), 0x0010, 0, 0)          # WM_CLOSE: what its X does
+            ended = bool(second) and it_ended(top)
+            theme = read(top / "data" / "settings.json").get("appearance", {}).get("theme")
+            count = read(top / "data" / "stats.json").get("tools", {}).get("autoclicker", {}).get("count")
+            check("a backup is loaded: AutoKit closes, opens again by itself, and everything from the file is there", first and second and ended and theme == "sand" and count == 4321 and not errors_of(top),
+                  f"first window: {bool(first)} | the new one {f'after {took:.1f} s' if second else 'did NOT come'}, in front: {front} | theme: {theme}, clicks: {count} (after it was closed) | ended: {ended} | errors: {errors_of(top)}")
+            check("... and the .zip file went to the recycle bin", not zf.exists(), "AutoKit self-test (you can delete this).zip")
+        finally:
+            for hwnd in (first, second):
+                if hwnd and _user32().IsWindow(ctypes_ptr(hwnd)):
+                    _user32().PostMessageW(ctypes_ptr(hwnd), 0x0010, 0, 0)
+            if app.poll() is None:
+                app.kill()
+            it_ended(top, 5)
+            shutil.rmtree(top.parent, ignore_errors=True)
+    part("a backup for real", real_backup)
+
+    # -- Start with Windows: no window, only the small icon next to the clock. A second start opens the window
+    def next_to_the_clock():
+        if sys.platform != "win32" or window.mode == "pywebview":          # (only the installed app does it, and Edge draws its window)
+            return
+        from core import paths, winutil
+        before = set(winutil.autokit_windows())
+        top = copy_of_autokit({"version": 2, "ui": {"tour_done": True}, "updates": {"on": False, "seen": paths.VERSION}})
+        app = run_copy(top, "main_web.py", "--wait")
+        hwnd, info_file = None, top / "data" / "instance.json"
+        try:
+            end = time.perf_counter() + 20
+            while time.perf_counter() < end and not read(info_file).get("waiting"):
+                time.sleep(0.1)
+            waits = bool(read(info_file).get("waiting"))
+            time.sleep(1.5)
+            quiet = not [h for h in winutil.autokit_windows() if h not in before]
+            log = (top / "data" / "logs" / "app.log").read_text(encoding="utf-8", errors="replace") if waits else ""
+            line = next((x.split("main_web: ", 1)[-1] for x in log.splitlines() if "next to the clock" in x), "")
+            t0 = time.perf_counter()
+            other = run_copy(top, "main_web.py")
+            hwnd = new_window(before, 15)
+            took = time.perf_counter() - t0
+            time.sleep(2.0)
+            front = bool(hwnd) and _user32().GetForegroundWindow() & 0xFFFFFFFF == hwnd & 0xFFFFFFFF
+            alone = other.poll() == 0
+            if hwnd:
+                _user32().PostMessageW(ctypes_ptr(hwnd), 0x0010, 0, 0)
+            ended = it_ended(top)
+            check("Start with Windows: AutoKit waits without a window, a second start opens it, and its X ends it", waits and quiet and hwnd and alone and ended and not errors_of(top),
+                  f"it waits: {waits}, no window: {quiet} | {line} | its window {f'after {took:.1f} s' if hwnd else 'did NOT come'}, in front: {front} | the second start ended by itself: {alone} | the X ended it: {ended} | errors: {errors_of(top)}")
+        finally:
+            if hwnd and _user32().IsWindow(ctypes_ptr(hwnd)):
+                _user32().PostMessageW(ctypes_ptr(hwnd), 0x0010, 0, 0)
+            if not it_ended(top, 5) and app.poll() is None:
+                app.kill()
+            shutil.rmtree(top.parent, ignore_errors=True)
+    part("next to the clock", next_to_the_clock)
+
     # -- the microphone (only how loud it is right now: nothing is kept)
     def microphone():
         from core import sound
@@ -2868,22 +3126,7 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
         time.sleep(0.4)
         click_on('[data-page="macro"].page h1')               # AutoKit is in front: so the new window comes in front too
         js(window, "saveLanguageFile(); 0")
-        end = time.perf_counter() + 6
-        while time.perf_counter() < end and not _save_window():
-            time.sleep(0.1)
-        shown = _save_window()
-        time.sleep(0.6)
-        if shown:
-            kb.press(keyboard.Key.ctrl); kb.press("a"); kb.release("a"); kb.release(keyboard.Key.ctrl)
-            time.sleep(0.1)
-            from core import winutil
-            old = winutil.get_clipboard()
-            winutil.set_clipboard(str(place))                 # (pasted: the same in every keyboard language)
-            kb.press(keyboard.Key.ctrl); kb.press(keyboard.KeyCode.from_vk(0x56)); kb.release(keyboard.KeyCode.from_vk(0x56)); kb.release(keyboard.Key.ctrl)
-            time.sleep(0.3)
-            if _save_window():
-                tap(keyboard.Key.enter)
-            winutil.set_clipboard(old or "")
+        shown = choose_there(place)
         end = time.perf_counter() + 5
         while time.perf_counter() < end and not place.is_file():
             time.sleep(0.1)

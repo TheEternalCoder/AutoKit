@@ -1,4 +1,4 @@
-AutoKit V2 - the guide (version V2.2.1)
+AutoKit V2 - the guide (version V2.2.2)
 =======================================
 AutoKit clicks, presses keys, finds things on the screen and runs macros for you - in
 games and in any app. Everything is in one window, and every tool also has a hotkey
@@ -14,14 +14,19 @@ There are two versions:
 Each one comes as an app (one .exe file) and as source code (this folder).
 
 
-THE APP (AutoKit_V2.2.1_App.exe)
+THE APP (AutoKit_V2.2.2_App.exe)
 --------------------------------
  Double-click it and click Install. After a few seconds AutoKit opens. From then on you
  start it from the Start menu or the desktop. It needs Windows 10 or 11 and Microsoft Edge
  (both come with Windows), and no admin rights. Windows may say "Windows protected your PC"
  the first time, because the app is not signed (signing costs money every year): click
  "More info", then "Run anyway".
- * A new version: just run the new .exe. It updates AutoKit, and your data stays.
+ * A new version: AutoKit shows a note when there is one. Click "Update now": it downloads
+   the new version from GitHub, checks it, installs it and opens again. Or run the new .exe
+   yourself. Your data stays.
+ * Start with Windows (Settings > Start and sounds): AutoKit then waits as the small icon next
+   to the clock. The hotkeys work, and a click on the icon opens the window. The X of the
+   window closes AutoKit completely, until the next start of Windows.
  * Uninstall: in AutoKit's Settings > About, or in Windows' Settings > Apps. A small window
    asks if you want to save something first (everything, or only your macros and profiles).
    Then the app and everything it saved are deleted.
@@ -33,7 +38,7 @@ FROM THE SOURCE CODE (this folder) - install once
  1. Python 3.10 or newer from python.org (AutoKit is tested with 3.14). When you
     install it, tick "Add python.exe to PATH".
  2. In a terminal, in this folder:   pip install -r requirements.txt
- Build App.bat makes AutoKit_V2.2.1_App.exe from this folder (with PyInstaller) and checks it.
+ Build App.bat makes AutoKit_V2.2.2_App.exe from this folder (with PyInstaller) and checks it.
 
 
 START
@@ -43,7 +48,7 @@ START
  Run SelfTest.bat    tests AutoKit on your PC with the real mouse and keyboard (about 5
                      minutes; close games first, and do not touch the mouse or
                      keyboard). The report is saved in data/selftest_web_report.zip.
- Build App.bat       makes AutoKit_V2.2.1_App.exe (one file to share), and checks it
+ Build App.bat       makes AutoKit_V2.2.2_App.exe (one file to share), and checks it
  The first start shows a short tour. Settings > About > "Show the tour again".
  The button at the top left shows only the icons of the tools, or their names too.
 
@@ -152,17 +157,24 @@ DISCORD (the Detector's "Send a Discord message")
 
 SETTINGS
 --------
+ The links at the top go to the parts of this page.
  Appearance   6 themes (Dark, Midnight, Nord, Light, Sand, Same as Windows), 7 accent
-              colors, the tray icon, the first-run tour
+              colors
+ Start and sounds   Start with Windows, the tray icon, and a short sound when a tool
+              starts and when it stops (good for games in full screen)
  Screens      "the whole screen" = the main screen or all screens (for searches with
               no area)
  Hotkeys      every hotkey in one list: change, clear, or put back
  Configure keys   rename keys, add keys the app does not know, game mode per key,
               keys and combos that AutoKit must never press
  Games where AutoKit stays off   while one of them is in front, no tool runs
- About        the version, your data folder, "Tell me when a new version is out" (it asks
-              GitHub once a day; it sends nothing about you and downloads nothing), and
-              "Uninstall AutoKit..."
+ Backup       "Save a backup..." puts everything into one .zip file (settings, macros,
+              profiles, pictures, statistics; not the Discord link). "Load a backup..."
+              replaces everything in AutoKit with what is in such a file. AutoKit opens
+              again by itself, and for one day you can undo it
+ About        the version, your data folder, the tour, "Tell me when a new version is
+              out" (it asks GitHub once a day; it sends nothing about you, and it
+              downloads nothing by itself), and "Uninstall AutoKit..."
 
 
 YOUR DATA
@@ -173,7 +185,10 @@ YOUR DATA
    The app:              AppData\Roaming\AutoKit   (type %APPDATA%\AutoKit in Explorer)
    The source code:      the "data" folder in this folder
  The app itself is in AppData\Local\Programs\AutoKit.
- * To update the app: run the new .exe - your data stays where it is.
+ * To update the app: click "Update now" in the note, or run the new .exe - your data stays
+   where it is.
+ * To move to another PC: Settings > Backup > "Save a backup..." here, and "Load a
+   backup..." there.
  * To update the source code: extract the new version, then copy your old "data" folder
    into it.
  * To start fresh: delete that folder.
@@ -209,7 +224,7 @@ FOLDERS
             Timing, the tray, the local connection to the page
  webui/     the window itself: HTML, CSS and JavaScript, and the icon
  screenshots/  the pictures on the project page (README.md)
- setup_app.py  installs and uninstalls the app (it is in AutoKit_V2.2.1_App.exe)
+ setup_app.py  installs and uninstalls the app (it is in AutoKit_V2.2.2_App.exe)
  selfcheck.py  the check of the .exe ("Build App.bat" runs it)
  The history of version 2, stage by stage: CHANGES.txt
 

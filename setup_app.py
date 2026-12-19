@@ -1,6 +1,6 @@
 """The setup of AutoKit, and its uninstall window. One small program does both:
 
-  AutoKit_V2.2.1_App.exe  this program, with the whole app packed at its end: it installs AutoKit.
+  AutoKit_V2.2.2_App.exe  this program, with the whole app packed at its end: it installs AutoKit.
   Uninstall AutoKit.exe   this program alone, in the folder of the installed app: it removes AutoKit.
                           Windows' Settings > Apps and the button in AutoKit both start it.
 
@@ -29,6 +29,7 @@ from core.installed import EXE, MARK, UNINSTALL_EXE, start_program
 
 ICON = str(paths.RES_DIR / "webui" / "icon.ico")
 SHARE_FOLDER = "AutoKit share"            # (in the temporary folder, see webapp/desktop.py)
+UPDATE_FOLDER = "AutoKit update"          # (... and webapp/update.py)
 log: list = []                            # what was done, for the report when something went wrong
 
 
@@ -89,6 +90,9 @@ def close_running(seconds: float = 20) -> None:
     user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
     if app["window"]:
         user.PostMessageW(app["window"], 0x0010, 0, 0)          # WM_CLOSE
+    else:                                                       # it waits next to the clock: it looks for this file twice a second
+        from core import storage
+        storage.write_json_atomic(installed.data_folder() / "open.json", {"quit": True, "time": time.time()})
     handle = k.OpenProcess(0x00100000, False, app["pid"])
     if handle:
         ended = k.WaitForSingleObject(handle, int(seconds * 1000)) == 0
@@ -338,6 +342,10 @@ def uninstall(save_to: Path | None, everything: bool, setup_file: str, step=lamb
         save_things(save_to, everything)
     step("Deleting the app...")
     installed.unregister_files()
+    try:
+        installed.set_start_with_windows(False)
+    except OSError as exc:
+        note(f"start with Windows: {exc}")
     for place in installed.shortcut_places().values():
         try:
             place.unlink(missing_ok=True)
@@ -348,7 +356,10 @@ def uninstall(save_to: Path | None, everything: bool, setup_file: str, step=lamb
     installed.remove_entry()
     step("Deleting its settings and files...")
     left += remove_folder(data, 20)                             # (Microsoft Edge lets go of its part after a few seconds)
-    remove_folder(Path(tempfile.gettempdir()) / SHARE_FOLDER, 2)
+    for rest in ("load", "before"):                             # (webapp/backup.py: what was there before a backup was loaded)
+        left += remove_folder(data.with_name(f"{data.name}.{rest}"), 4)
+    for rest in (SHARE_FOLDER, UPDATE_FOLDER):
+        remove_folder(Path(tempfile.gettempdir()) / rest, 2)
     for rest in ("AutoKit.new", "AutoKit.old"):
         remove_folder(where.with_name(rest), 2)
     if setup_file and is_our_setup(setup_file):
@@ -427,7 +438,8 @@ def problem_text(exc) -> str:
     return f"{type(exc).__name__}: {exc}" + (f"\n\nThe details are in this file:\n{report}" if report else "")
 
 
-def setup_window(payload: Payload) -> int:
+def setup_window(payload: Payload, at_once: bool = False) -> int:
+    """at_once: "Update now" in AutoKit started this (webapp/update.py). You said yes there already."""
     from core.taskdialog import CANCEL, Dialog, Page
     have = installed.entry()
     where = installed.folder()
@@ -439,11 +451,13 @@ def setup_window(payload: Payload) -> int:
     box = Dialog("AutoKit", ICON)
     used_before = (installed.data_folder() / "settings.json").is_file()
     keeps = "\n\nYour settings, macros and profiles stay as they are." if used_before else ""
+    update = bool(have) and newer(mine, f"V{have['version']}")
     big = f"It needs {payload.size / 1e6:.0f} MB."
 
     def begin(dialog) -> None:
         on_desktop = dialog.checked or bool(have) and installed.shortcut_places().get("desktop", Path("-")).exists()
-        work = Work(lambda w: install(payload, on_desktop, lambda part: setattr(w, "part", part), lambda: w.stop, sys.executable))
+        from_file = have["setup"] if at_once and have else sys.executable        # (the file of "Update now" is gone afterwards)
+        work = Work(lambda w: install(payload, on_desktop, lambda part: setattr(w, "part", part), lambda: w.stop, from_file))
         state = {"starting": None}
 
         def tick(d):
@@ -466,7 +480,8 @@ def setup_window(payload: Payload) -> int:
                 return True
             work.stop = True                                    # (the window stays until it has really stopped)
             return False
-        dialog.go(Page(f"Installing AutoKit {mine}...", "This takes a few seconds, and only this one time.", progress=0, on_tick=tick, on_button=pressed))
+        head, text = (f"Updating AutoKit to {mine}...", "This takes a few seconds.") if update else (f"Installing AutoKit {mine}...", "This takes a few seconds, and only this one time.")
+        dialog.go(Page(head, text, progress=0, on_tick=tick, on_button=pressed))
 
     def again(dialog, button):
         if button != 100:
@@ -474,7 +489,9 @@ def setup_window(payload: Payload) -> int:
         begin(dialog)
         return False
 
-    if have and newer(f"V{have['version']}", mine):
+    if at_once and update:
+        first = Page(f"Updating AutoKit to {mine}...", "One moment.", progress="busy", on_tick=begin, on_button=lambda _d, _b: True)
+    elif have and newer(f"V{have['version']}", mine):
         def choose(dialog, button):
             if button == 100:
                 start_app(where, 0)
@@ -616,7 +633,7 @@ def main(argv: list) -> int:
     try:
         if not taskdialog.available():
             raise SetupError("This Windows is too old: AutoKit needs Windows 10 or 11.")
-        return setup_window(payload) if payload is not None else uninstall_window()
+        return setup_window(payload, "--update" in argv) if payload is not None else uninstall_window()
     except Exception as exc:      # noqa: BLE001
         import traceback
         note(traceback.format_exc())

@@ -35,12 +35,23 @@ def child_command(module: str, *args: str) -> list:
 from core.winutil import get_clipboard, set_clipboard  # noqa: E402,F401  (kept here for the app)
 
 
-# ---------------------------------------------------------------------------- "Save as"
+# ---------------------------------------------------------------------------- "Save as" and "Open"
 def ask_where_to_save(hwnd, name: str, about: str, ext: str, folder=None):
     """Windows' own "Save as" window. The place you choose, or None when you cancel.
     folder: where it opens (without it: where you saved the last time)."""
-    import ctypes
     import re
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", str(name)).strip(" .")[:150] or "AutoKit"
+    # the modern window, asks before it replaces a file, no "read only" box ...
+    return _file_window("GetSaveFileNameW", '"Save as"', hwnd, name, about, ext, folder, 0x00080000 | 0x2 | 0x4 | 0x8 | 0x800)
+
+
+def ask_which_file(hwnd, about: str, ext: str, folder=None):
+    """Windows' own "Open" window: the file you choose, or None when you cancel."""
+    return _file_window("GetOpenFileNameW", '"Open"', hwnd, "", about, ext, folder, 0x00080000 | 0x4 | 0x8 | 0x800 | 0x1000)      # (only a file that is there)
+
+
+def _file_window(which: str, called: str, hwnd, name: str, about: str, ext: str, folder, flags: int):
+    import ctypes
     from ctypes import wintypes as w
 
     class OPENFILENAME(ctypes.Structure):
@@ -53,19 +64,18 @@ def ask_where_to_save(hwnd, name: str, about: str, ext: str, folder=None):
         ctypes.OleDLL("ole32").CoInitializeEx(None, 2)        # (the folders in that window need it on this thread)
     except OSError:
         pass
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", str(name)).strip(" .")[:150] or "AutoKit"
     path = ctypes.create_unicode_buffer(name, 4096)
     kinds = ctypes.create_unicode_buffer(f"{about} (*{ext})\0*{ext}\0All files (*.*)\0*.*\0\0")
     ask = OPENFILENAME(size=ctypes.sizeof(OPENFILENAME), owner=hwnd, filter=ctypes.cast(kinds, w.LPCWSTR), file=ctypes.cast(path, w.LPWSTR),
-                       file_max=4096, default_ext=ext.lstrip("."), folder=str(folder) if folder else None,
-                       flags=0x00080000 | 0x2 | 0x4 | 0x8 | 0x800)       # the modern window, asks before it replaces a file, no "read only" box ...
+                       file_max=4096, default_ext=ext.lstrip("."), folder=str(folder) if folder else None, flags=flags)
     dialogs = windll.comdlg32
-    dialogs.GetSaveFileNameW.argtypes = [ctypes.c_void_p]
-    if dialogs.GetSaveFileNameW(ctypes.byref(ask)):
+    show = getattr(dialogs, which)
+    show.argtypes = [ctypes.c_void_p]
+    if show(ctypes.byref(ask)):
         return path.value
     problem = dialogs.CommDlgExtendedError()
     if problem:
-        raise OSError(f"Windows could not show its \"Save as\" window (error {problem})")
+        raise OSError(f"Windows could not show its {called} window (error {problem})")
     return None
 
 
@@ -122,7 +132,8 @@ def show(hwnd) -> None:
         _command(hwnd, 0xF120)                                  # SC_RESTORE
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)
-    user32.SetForegroundWindow(hwnd)
+    from core import winutil
+    winutil.to_front(hwnd)
 
 
 def in_front(hwnd) -> bool:
@@ -425,6 +436,18 @@ def relaunch_command() -> str:
     exe = Path(sys.executable)
     quiet = exe.with_name("pythonw.exe")
     return f'"{quiet if quiet.is_file() else exe}" "{Path(APP_DIR) / "main_web.py"}"'
+
+
+def start_again() -> None:
+    """AutoKit closes and opens again (a backup was loaded: webapp/backup.py). This is the last thing the old one does."""
+    from core import installed
+    if paths.FROZEN:
+        command = [sys.executable, "--again"]
+    else:
+        exe = Path(sys.executable)
+        quiet = exe.with_name("pythonw.exe")
+        command = [str(quiet if quiet.is_file() else exe), str(Path(APP_DIR) / "main_web.py"), "--again"]
+    installed.start_program(command, str(paths.APP_DIR))
 
 
 def _property_store(hwnd):

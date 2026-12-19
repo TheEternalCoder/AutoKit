@@ -40,6 +40,7 @@ class Settings:
         self.recovered = ""   # a message for the user when the settings file was damaged
         self.backup = self.path.with_name(self.path.stem + ".backup.json")
         loaded = storage.read_json(self.path, None)
+        self.first = not self.path.is_file()          # the first start of all: there are no settings yet
         if isinstance(loaded, dict):
             self._keep_backup()
         elif self.path.is_file():

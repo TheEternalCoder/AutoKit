@@ -14,6 +14,7 @@ T0 = time.perf_counter()  # for the start-up time
 REQUIRED = (("pynput", "pynput"), ("PIL", "pillow"))
 TITLE = "AutoKit"
 EMPTY = "#0C111B"          # the window before its page is there (no theme has this color on its left side)
+AGAIN = 77                 # (inside this file only) AutoKit closed to open again: a backup was loaded
 
 
 def show_error(title: str, message: str) -> None:
@@ -121,10 +122,45 @@ def look_of(settings) -> str:
     return "".join(f"&{name}={value}" for name, value in parts.items() if isinstance(value, str) and re.fullmatch("[a-z]{1,20}", value))
 
 
-def run_edge(pusher, log, one, open_file="") -> int:
+def wait_next_to_the_clock(ctl, one, log) -> bool:
+    """Windows started AutoKit (Settings > Start with Windows): no window yet, only the small icon. The hotkeys work.
+    True: you want the window now. False: you chose Quit."""
+    ctl.loop.call(ctl.wait_hidden, True)
+    ctl.loop.call(ctl.start_hotkeys)
+    one.window_is(0, waiting=True)
+    log.info("AutoKit waits next to the clock (ready after %.0f ms, its icon: %s)", (time.perf_counter() - T0) * 1000,
+             "there" if ctl.tray is not None and ctl.tray.ok else "not yet")
+    while not ctl.wake.wait(0.5):
+        ctl.look_for_file()
+        if ctl.tray is not None and not ctl.tray.ok:
+            ctl.loop.call(ctl.tray.try_again)
+    ctl.loop.call(ctl.wait_hidden, False)
+    return not ctl.quit
+
+
+def page_comes(server, edge, open_it, window, log, seconds: float = 30, lost: float = 3) -> bool:
+    """Waits until the page in Edge's window is there. AutoKit was closed only a moment ago, and its Edge is still
+    closing? Then the new window can get lost: Edge has ended, and there is no window. So it is opened once more."""
+    end, gone, more = time.monotonic() + seconds, None, 2
+    while not server.first_client.wait(0.1):
+        now = time.monotonic()
+        if now > end:
+            return False
+        if not more or not hasattr(edge, "poll") or edge.poll() is None or window():
+            gone = None
+        elif gone is None:
+            gone = now
+        elif now - gone > lost:
+            log.warning("Edge ended without a window (%s): once more", edge.returncode)
+            edge, gone, more = open_it(), None, more - 1
+    return True
+
+
+def run_edge(pusher, log, one, open_file="", waiting=False, loaded=None) -> int:
     """The window in Microsoft Edge's app mode, talking to Python over a private local
     connection (webapp/server.py). Edge needs a moment until its window is there: the rest of
     AutoKit is loaded meanwhile, and the page waits for it."""
+    global T0
     from types import SimpleNamespace
 
     from core import paths, winutil
@@ -132,13 +168,31 @@ def run_edge(pusher, log, one, open_file="") -> int:
     from webapp import desktop
     from webapp.server import LocalServer, open_app_window
     gone = threading.Event()
-    settings = Settings()
+    settings, ctl = Settings(), None
+
+    def end() -> int:
+        try:
+            ctl.loop.call(ctl.shutdown, timeout=5)
+        finally:
+            pusher.close()
+            ctl.loop.stop()
+        return AGAIN if ctl.again else 0
+    if waiting:
+        from webapp.controller import AppController
+        ctl = AppController(pusher, T0, settings=settings)
+        ctl.start()
+        if not wait_next_to_the_clock(ctl, one, log):
+            return end()
+        T0 = ctl.t0 = time.perf_counter()
     server = LocalServer(None, pusher, on_gone=gone.set)
     server.start()
     place = WindowPlace(SimpleNamespace(settings=settings), "window_edge")
     others = winutil.autokit_windows()          # (an AutoKit with other data, or an older version)
+
+    def open_it():
+        return open_app_window(server.url + look_of(settings), paths.sub_dir("edge"), place.edge_args())
     try:
-        open_app_window(server.url + look_of(settings), paths.sub_dir("edge"), place.edge_args())
+        edge = open_it()
     except Exception as exc:
         log.exception("Edge could not start")
         show_error("The window could not open",
@@ -146,17 +200,19 @@ def run_edge(pusher, log, one, open_file="") -> int:
         return 1
     try:
         from webapp.bridge import Api
-        from webapp.controller import AppController
-        ctl = AppController(pusher, T0, settings=settings)
-        ctl.start()
+        if ctl is None:
+            from webapp.controller import AppController
+            ctl = AppController(pusher, T0, settings=settings)
+            ctl.start()
     except Exception:
         desktop.close(find_own_window(any_process=True, but=others))       # (an empty window helps nobody)
         raise
-    place.ctl = ctl
-    ctl.open_later(open_file)
+    place.ctl, ctl.loaded = ctl, loaded
+    if open_file:
+        ctl.open_later(open_file)
     server.api = Api(ctl)
     log.info("AutoKit itself is ready after %.0f ms", (time.perf_counter() - T0) * 1000)
-    if not server.first_client.wait(30):
+    if not page_comes(server, edge, open_it, lambda: find_own_window(any_process=True, but=others), log):
         show_error("The window did not open", "Edge did not open the page within 30 seconds.\n\n"
                    "Try again; if it keeps happening, details are in data/logs/app.log")
         return 1
@@ -172,9 +228,11 @@ def run_edge(pusher, log, one, open_file="") -> int:
         hwnd = find_own_window(any_process=True, but=others)
         if hwnd:
             found(hwnd)
+            if not desktop.in_front(hwnd):
+                desktop.show(hwnd)
             break
         time.sleep(0.05)
-    ctl.loop.call(ctl.start_hotkeys)
+    ctl.loop.call(ctl.apply_tray if waiting else ctl.start_hotkeys)
     ctl.loop.call(ctl.updates.start)         # (a few seconds later: is there a newer AutoKit?)
     log.info("Edge app window shown after %.0f ms", (time.perf_counter() - T0) * 1000)
     if others:
@@ -198,12 +256,9 @@ def run_edge(pusher, log, one, open_file="") -> int:
         pass
     place.save()
     try:
-        ctl.loop.call(ctl.shutdown, timeout=5)
+        return end()
     finally:
-        pusher.close()
         server.stop()
-        ctl.loop.stop()
-    return 0
 
 
 class WindowPlace:
@@ -378,8 +433,9 @@ class PageWaker:
         form.Invoke(Action(off_and_on))
 
 
-def main(open_file: str = "") -> int:
-    """open_file: a file that was double-clicked (Name.aka, Name.akc ...)."""
+def main(open_file: str = "", waiting: bool = False, again: bool = False) -> int:
+    """open_file: a file that was double-clicked (Name.aka, Name.akc ...). waiting: Windows started AutoKit, it waits
+    next to the clock. again: AutoKit closed to open again."""
     from core import paths
     missing = []
     for module, pip_name in REQUIRED if not paths.FROZEN else ():
@@ -400,17 +456,20 @@ def main(open_file: str = "") -> int:
     display.enable_dpi_awareness()
 
     from webapp.instance import only_one
-    one = only_one(ask_yes_no, open_file)
+    one = only_one(ask_yes_no, open_file, quiet=waiting, again=again)
     if one is None:
         return 0                      # it is open already: its window is in front now
+    from webapp import backup
+    loaded = backup.finish()          # (a backup that you loaded: before anything reads the data)
 
     from webapp.bridge import Api, Pusher
     pusher = Pusher()
     if choose_mode(log) == "edge":
-        return run_edge(pusher, log, one, open_file)
+        return run_edge(pusher, log, one, open_file, waiting, loaded)
     from webapp.controller import AppController
     ctl = AppController(pusher, T0)
     ctl.start()
+    ctl.loaded = loaded
     ctl.open_later(open_file)
     import webview
     place = WindowPlace(ctl, "window_web")
@@ -454,6 +513,9 @@ def main(open_file: str = "") -> int:
             one.window_is(hwnd)
             place.put(hwnd)
             show_as_autokit(hwnd, log)
+            from webapp import desktop
+            if again and not desktop.in_front(hwnd):
+                desktop.show(hwnd)
         ctl.loop.call(ctl.start_hotkeys)
         ctl.loop.call(ctl.updates.start)         # (a few seconds later: is there a newer AutoKit?)
         log.info("Window shown after %.0f ms", (time.perf_counter() - T0) * 1000)
@@ -520,14 +582,14 @@ def main(open_file: str = "") -> int:
         else:
             show_error("AutoKit could not start", text + "\n\nDetails are in data/logs/app.log")
         return 1
-    return 0
+    return AGAIN if ctl.again else 0
 
 
-def run(open_file: str = "") -> int:
+def run(open_file: str = "", waiting: bool = False, again: bool = False) -> int:
     """main(), but an unexpected error is shown in a message box: with pythonw (no terminal)
     it would otherwise vanish without a word."""
     try:
-        return main(open_file)
+        return main(open_file, waiting, again)
     except SystemExit:
         raise
     except BaseException as exc:      # noqa: BLE001
@@ -600,7 +662,13 @@ def entry(argv: list) -> int:
         import selfcheck
         out = argv[argv.index("--out") + 1] if "--out" in argv[:-1] else None
         return selfcheck.run(out)
-    return run(argv[0] if len(argv) == 1 and not argv[0].startswith("-") else "")       # (a double-click on Name.aka)
+    files = [a for a in argv if not a.startswith("-")]
+    code = run(files[0] if len(files) == 1 else "", "--wait" in argv, "--again" in argv)       # (a file: a double-click on Name.aka)
+    if code == AGAIN:
+        from webapp import desktop
+        desktop.start_again()
+        code = 0
+    return code
 
 
 if __name__ == "__main__":

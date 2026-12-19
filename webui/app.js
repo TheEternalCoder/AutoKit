@@ -103,7 +103,8 @@ const bat = {
     document.getElementById("brand-version").textContent = this.data.version.replace(/^2\.0 dev /, "v2 ").replace(/^(\d+\.\d+\.\d+)$/, "v$1");
     document.getElementById("hint").textContent = `${this.data.emergency} stops everything`;
     this.buildNav();
-    this.show("home");
+    this.show(this.data.tour ? "home" : this.data.page || "home");      // where you were the last time
+    this.renderNews();
     this.updateRunning();
     for (const m of this._early.splice(0)) if (!(m._n <= data.seq)) this.receive([m]);   // newer than `data`
     this.call("page_ready", {ms: Math.round(performance.now())});
@@ -150,8 +151,7 @@ const bat = {
     if (m.t === "open_file") return share.opened(m);  // a file was double-clicked
     if (m.t === "update") {              // is there a newer AutoKit?
       this.data.update = m.state;
-      if (this.pages.home) this.pages.home.renderNews();
-      return;
+      return this.renderNews();
     }
     if (m.t === "stats") {               // a tool ended: the Home page's stats and recent runs
       this.data.stats = m.stats;
@@ -211,10 +211,48 @@ const bat = {
     const nav = document.getElementById("nav-tools");
     nav.replaceChildren();
     for (const t of this.data.tools) {
-      const b = el(`<button class="nav-item" data-page="${t.id}" title="${esc(t.name)}">${icon(t.id)}<span class="nav-label">${esc(t.name)}</span><i class="run-dot"></i></button>`);
+      const b = el(`<button class="nav-item" data-page="${t.id}" aria-label="${esc(t.name)}">${icon(t.id)}<span class="nav-label">${esc(t.name)}</span><i class="run-dot"></i></button>`);
       nav.appendChild(b);
     }
     for (const b of document.querySelectorAll(".nav-item")) b.addEventListener("click", () => this.show(b.dataset.page));
+    this.buildTags();
+  },
+
+  /* Only the icons are shown: the name of the one under the mouse (and its hotkey) is next to it at once. */
+  buildTags() {
+    if (this.tag) return;
+    const tag = this.tag = el('<div class="nav-tag" hidden><span></span><kbd></kbd></div>'), side = document.getElementById("sidebar");
+    document.body.append(tag);
+    let on = null, at = side.scrollTop;
+    let clicked = null;                                 // (you know what you clicked: its name comes back when the mouse was somewhere else)
+    const hide = () => { on = null; tag.classList.remove("on"); tag.hidden = true; };
+    const show = b => {
+      if (b !== clicked) clicked = null;
+      if (b && b === on) return;
+      if (!b || b === clicked || !this.navSmall || document.querySelector(".tour-back")) return hide();
+      const t = this.tools[b.dataset.page], key = t && t.runnable && t.hotkey !== NO_KEY ? t.hotkey : "";
+      const r = b.getBoundingClientRect();
+      tag.firstChild.textContent = b.querySelector(".nav-label").textContent;
+      tag.lastChild.textContent = key;
+      tag.lastChild.hidden = !key;
+      tag.hidden = false;
+      tag.style.left = side.getBoundingClientRect().right + 6 + "px";
+      tag.style.top = r.top + r.height / 2 + "px";
+      if (!on) tag.getBoundingClientRect();          // (the first one fades in; from one icon to the next it just moves)
+      on = b;
+      tag.classList.add("on");
+    };
+    side.addEventListener("pointermove", e => show(e.target.closest(".nav-item")));
+    side.addEventListener("pointerleave", () => { clicked = null; hide(); });
+    side.addEventListener("pointerdown", e => { hide(); clicked = e.target.closest(".nav-item"); });
+    side.addEventListener("scroll", () => {
+      if (side.scrollLeft) side.scrollLeft = 0;         // (only up and down: the hidden names are wider than the list)
+      if (side.scrollTop !== at) { at = side.scrollTop; hide(); }
+    });
+    side.addEventListener("focusin", e => { const b = e.target.closest(".nav-item"); if (b && b.matches(":focus-visible")) show(b); });
+    side.addEventListener("focusout", hide);
+    window.addEventListener("blur", hide);
+    this.hideTag = hide;
   },
 
   page(id) {
@@ -231,7 +269,7 @@ const bat = {
         page = new Page(t);
       }
       this.pages[id] = page;
-      document.getElementById("main").appendChild(page.el);
+      document.getElementById("pages").appendChild(page.el);
     }
     return this.pages[id];
   },
@@ -247,6 +285,73 @@ const bat = {
     this.call("page_shown", id).catch(() => {});
     for (const b of document.querySelectorAll(".nav-item")) b.classList.toggle("active", b.dataset.page === id);
   },
+
+  /* The notes above every page: a newer AutoKit, "AutoKit is now ...", a backup that was loaded. Each one stays until you close it. */
+  renderNews() {
+    const place = document.getElementById("news"), d = this.data, u = d.update || {}, rows = [];
+    const load = row => {                         // (the download goes on: only the number and the bar change, so a click on Cancel always works)
+      const step = {load: "Downloading", check: "Checking", start: "Starting the setup of"}[u.now.step] || "Downloading", part = Math.round(u.now.part * 100) + "%";
+      row.firstChild.textContent = `${step} AutoKit ${u.new}...${u.now.step === "load" ? " " + part : ""}`;
+      row.querySelector(".news-bar i").style.width = part;
+    };
+    const same = JSON.stringify([d.loaded, d.updated, u.new, u.now && u.now.step]);
+    if (u.now && this._news === same) return load(place.lastElementChild);
+    this._news = same;
+    const note = (text, buttons, close, title, kind = "") => {
+      const row = el(`<div class="news ${kind}"><span class="news-text"></span><span class="grow"></span></div>`);
+      row.firstChild.textContent = text;
+      for (const [label, act, main] of buttons) {
+        const b = el(`<button class="btn btn-sm ${main ? "btn-primary" : ""}">${esc(label)}</button>`);
+        b.onclick = act;
+        row.append(b);
+      }
+      if (close) {
+        const x = el(`<button class="icon-btn" title="${esc(title)}">✕</button>`);
+        x.onclick = close;
+        row.append(x);
+      }
+      rows.push(row);
+      return row;
+    };
+    const l = d.loaded, seen = () => { d.loaded = null; this.call("backup_seen"); this.renderNews(); };
+    if (l && l.ok) {
+      note(l.what === "undo" ? "Everything is as it was before the backup." : `Your backup is loaded: ${l.words}.${ZIP_WORDS[l.zip] || ""}`,
+        d.undo_until ? [["Undo", () => this.undoBackup().catch(reportError)]] : [], seen, "Close (Settings > Backup still has Undo, for one day)", "ok");
+    } else if (l) {
+      note(`${l.what === "undo" ? "Undo did not work." : "The backup was not loaded."} ${l.problem}`, [], seen, "Close", "error");
+    }
+    if (u.now) {
+      const cancel = e => { e.target.disabled = true; this.call("update_cancel").catch(reportError); };
+      const row = note("", u.now.step === "start" ? [] : [["Cancel", cancel]], null, "");
+      row.children[1].replaceWith(el('<span class="news-bar"><i></i></span>'));
+      load(row);
+    } else if (u.on !== false && u.new && !u.hidden || u.asked && u.new) {
+      note(`AutoKit ${u.new} is out. You have ${d.version}.`,
+        [["See what is new", () => this.call("open_place", "release")], ...(u.can ? [["Update now", () => this.updateNow().catch(reportError), true]] : [])],
+        async () => { d.update = await this.call("update_hide"); this.renderNews(); }, "Not now (the next version shows up again)");
+    } else if (d.updated) {
+      const done = () => { d.updated = false; this.renderNews(); };
+      note(`AutoKit is now ${d.version}.`, [["See what is new", () => { this.call("open_place", "this"); done(); }]], done, "Close", "ok");
+    }
+    place.replaceChildren(...rows);
+  },
+
+  async updateNow() {
+    const running = Object.values(this.tools).filter(t => t.running).map(t => t.name);
+    if (running.length && !await dialog(`Stop ${running.join(" and ")} and update?`, {okText: "Update", text: "AutoKit closes for a few seconds."})) return;
+    await this.saveAll();
+    const r = await this.call("update_now");
+    if (!r.ok) this.toast(r.message, "error", 7000);
+  },
+
+  async undoBackup() {
+    if (!await dialog("Undo the backup?", {okText: "Undo", text: "What was in AutoKit before it comes back, and what you changed since then goes away. AutoKit closes and opens again."})) return;
+    const r = await this.call("backup_undo");
+    if (!r.ok) this.toast(r.message, "error", 7000);
+  },
+
+  /* What you typed in the last moment, on every page. */
+  saveAll() { return Promise.all(Object.values(this.pages).filter(p => p.saveNow).map(p => p.saveNow(false))); },
 
   updateRunning() {
     const running = Object.values(this.tools).filter(t => t.running);
@@ -310,6 +415,7 @@ const bat = {
     const tight = innerWidth < 760, root = document.documentElement;
     this.navSmall = navSmall(this.data.sidebar);
     const now = this.navSmall ? "small" : "full";
+    if (this.hideTag) this.hideTag();
     if (root.dataset.nav !== now) {              // it glides there (app.css): the rules for that are on only for this moment
       root.toggleAttribute("data-nav-move", true);
       clearTimeout(this._navMove);
@@ -363,6 +469,9 @@ const bat = {
   },
 };
 window.bat = bat;
+
+/* What happened to the .zip file of a backup (webapp/backup.py: delete_zip). */
+const ZIP_WORDS = {bin: " The .zip file is in the recycle bin.", deleted: " The .zip file is deleted.", "not deleted": " The .zip file could not be deleted."};
 
 // ------------------------------------------------------------------ connecting to Python
 function connect() {
@@ -677,7 +786,7 @@ class Tour {
       {sel: '.nav-item[data-page="detector"]', title: "Detector", text: "When something happens - a picture, a sound, a window, a key, a time - it does what you choose."},
       {sel: '.nav-item[data-page="timing"]', title: "Timing", text: "A stopwatch, a timer, and overlays that stay on top of games."},
       {sel: "#hint", title: "Stop everything", text: "{emergency} stops every tool at once, from any window."},
-      {sel: '.nav-item[data-page="settings"]', title: "Settings", text: "Change any hotkey, name your keys, choose the theme and colors. You can see this tour again there."},
+      {sel: '.nav-item[data-page="settings"]', title: "Settings", text: "Change any hotkey, name your keys, choose the theme and colors, save a backup. You can see this tour again there."},
     ];
     this.i = 0;
   }
@@ -769,25 +878,10 @@ class HomePage {
     this.recentBody = el('<div class="recent"></div>');
     this.recentCard.append(this.recentBody);
     this.chart = new DayChart();
-    this.news = el('<div class="news" hidden></div>');
     this.board = new Board("home", {v: [run, ...rows, {h: [this.statsCard, this.recentCard]}, this.chart.el]}, {saved: bat.data.cards.home, onSave: (k, d) => bat.saveCards(k, d)});
-    body.append(this.news, this.board.el);
+    body.append(this.board.el);
     this.running();
     this.renderStats();
-    this.renderNews();
-  }
-
-  /* One line at the top when a newer AutoKit is out. */
-  renderNews() {
-    const u = bat.data.update || {};
-    this.news.hidden = !(u.on && u.new && !u.hidden);
-    if (this.news.hidden) return;
-    const text = el("<span></span>"), see = el('<button class="btn btn-sm btn-primary">See what is new</button>');
-    text.textContent = `AutoKit ${u.new} is out. You have ${bat.data.version}.`;
-    see.onclick = () => bat.call("open_place", "release");
-    const no = el('<button class="icon-btn" title="Not now (the next version shows up again)">✕</button>');
-    no.onclick = async () => { bat.data.update = await bat.call("update_hide"); this.renderNews(); };
-    this.news.replaceChildren(text, el('<span class="grow"></span>'), see, no);
   }
 
   toolCard(t) {
@@ -920,8 +1014,9 @@ class GamesCard {
 
 class SettingsPage {
   constructor() {
-    const {el: page, body} = pageShell("settings", "Settings", "Appearance, cards and information about the app.");
+    const {el: page, body} = pageShell("settings", "Settings", "How AutoKit looks and works.");
     this.el = page;
+    this.scroller = body;
     const look = card("Appearance");
     const themes = [["dark", "Dark"], ["midnight", "Midnight"], ["nord", "Nord"], ["light", "Light"], ["sand", "Sand"], ["system", "Same as Windows"]];
     const row1 = el('<div><div class="label">Theme</div><div class="hint">How the whole app looks. "Same as Windows" follows Windows\' dark or light mode.</div><div class="themes"></div></div>');
@@ -949,7 +1044,21 @@ class SettingsPage {
     const trayRow = switchRow("Icon in the taskbar corner (tray): a click shows this window, a right-click starts and stops the tools",
       bat.data.tray !== false, on => { bat.data.tray = on; bat.call("set_setting", "ui.tray", on); });
     trayRow.classList.add("tray-row");
-    look.append(row1, row2, trayRow);
+    look.append(row1, row2);
+    // -- AutoKit and Windows
+    const win = card("Start and sounds"), st = bat.data.start_with_windows || {};
+    this.startRow = switchRow("Start with Windows", st.on, async on => {
+      const r = await bat.call("start_with_windows", on);
+      bat.data.start_with_windows = r;
+      this.startRow.set(r.on);
+      bat.toast(!r.ok ? r.message : r.on ? "AutoKit starts with Windows now." : "AutoKit does not start with Windows any more.", r.ok ? "ok" : "error", 5000);
+    });
+    this.startRow.classList.add("start-row");
+    if (!st.can) { this.startRow.querySelector("input").disabled = true; this.startRow.classList.add("off"); }
+    const soundRow = switchRow("A short sound when a tool starts and when it stops", bat.data.sounds, on => { bat.data.sounds = on; bat.call("set_setting", "ui.sounds", on); });
+    soundRow.classList.add("sound-row");
+    win.append(this.startRow, hintEl(st.can ? "It then waits as the small icon next to the clock: the hotkeys work at once, and a click on the icon opens this window. (The X of the window still closes AutoKit completely.)"
+      : "Only the installed AutoKit can do this, not the one that runs with Python."), trayRow, soundRow, hintEl("Good for games in full screen, where you cannot see if your hotkey worked."));
     const cards = card("Cards");
     const row3 = el('<div class="set-row"><div class="grow"><div class="label">Card sizes</div><div class="hint">Drag the gap between two cards to resize them, or a corner to resize both ways. Double-click a gap to reset it.</div></div><button class="btn">Reset all pages</button></div>');
     row3.querySelector("button").onclick = async () => {
@@ -990,18 +1099,89 @@ class SettingsPage {
     const goneBtn = el('<button class="btn uninstall" title="Opens a small window. It asks if you want to save something first.">Uninstall AutoKit...</button>');
     goneBtn.onclick = () => this.uninstall().catch(reportError);
     aboutRow.append(tourBtn, dataBtn, askBtn, goneBtn);
-    const news = switchRow("Tell me when a new version is out (AutoKit asks GitHub once a day; it sends nothing about you and downloads nothing)",
-      (bat.data.update || {}).on !== false, async on => { bat.data.update = await bat.call("update_set", on); if (bat.pages.home) bat.pages.home.renderNews(); });
+    const news = switchRow("Tell me when a new version is out (AutoKit asks GitHub once a day; it sends nothing about you, and it downloads nothing by itself)",
+      (bat.data.update || {}).on !== false, async on => { bat.data.update = await bat.call("update_set", on); bat.renderNews(); });
     news.classList.add("news-row");
     about.append(aboutRow, news);
+    // -- backups
+    const backup = card("Backup");
+    const row = (name, label, hint, text, act) => {
+      const r = el(`<div class="set-row ${name}"><div class="grow"><div class="label">${label}</div><div class="hint">${hint}</div></div><button class="btn">${text}</button></div>`);
+      const b = r.querySelector("button");
+      b.onclick = () => { b.disabled = true; act().catch(reportError).finally(() => { b.disabled = false; }); };
+      return r;
+    };
+    backup.append(row("save", "Save a backup", "Everything in one .zip file: your settings, macros, profiles, pictures and statistics.", "Save a backup...", () => this.saveBackup()),
+      row("load", "Load a backup", "Puts everything from such a file back, also on another PC. You can let AutoKit delete the .zip file after it.", "Load a backup...", () => this.loadBackup()));
+    if (bat.data.undo_until) {
+      const d = new Date(bat.data.undo_until * 1000), day = d.toDateString() === new Date().toDateString() ? "today" : "tomorrow";
+      backup.append(row("undo", "Undo the last backup", `What was in AutoKit before it comes back. This is here until ${day}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}.`,
+        "Undo...", () => bat.undoBackup()));
+    }
     this.games = new GamesCard();
-    this.board = new Board("settings", {v: [{h: [look, {v: [cards, screensCard, this.games.el]}]}, this.hotkeys.el, this.keys.el, about]}, {saved: bat.data.cards.settings, onSave: (k, d) => bat.saveCards(k, d)});
+    this.board = new Board("settings", {v: [{h: [{v: [look, win]}, {v: [cards, screensCard, this.games.el]}]}, this.hotkeys.el, this.keys.el, backup, about]},
+      {saved: bat.data.cards.settings, onSave: (k, d) => bat.saveCards(k, d)});
     body.appendChild(this.board.el);
+    // -- the links at the top
+    const links = el('<nav class="jump" aria-label="Parts of this page"></nav>');
+    for (const [name, where] of [["Appearance", look], ["Start and sounds", win], ["Hotkeys", this.hotkeys.el], ["Keys", this.keys.el], ["Backup", backup], ["About", about]]) {
+      const b = el(`<button class="btn btn-sm">${esc(name)}</button>`);
+      b.onclick = () => this.jump(where);
+      links.append(b);
+    }
+    page.querySelector(".page-head").append(links);
+  }
+
+  /* Glides to a card and lets it light up for a moment. */
+  jump(where) {
+    const box = this.scroller, from = box.scrollTop, t0 = performance.now();
+    const to = Math.min(box.scrollHeight - box.clientHeight, Math.max(0, from + where.getBoundingClientRect().top - box.getBoundingClientRect().top - 8));
+    const time = matchMedia("(prefers-reduced-motion: reduce)").matches || document.hidden ? 0 : 260;
+    const step = now => {
+      const part = time ? Math.min(1, (now - t0) / time) : 1;
+      box.scrollTop = from + (to - from) * (1 - (1 - part) ** 3);
+      if (part < 1) requestAnimationFrame(step);
+    };
+    time ? requestAnimationFrame(step) : step(t0);
+    where.classList.remove("lit");
+    where.getBoundingClientRect();
+    where.classList.add("lit");
+    setTimeout(() => where.classList.remove("lit"), 1200);
+  }
+
+  async saveBackup() {
+    await bat.saveAll();
+    const r = await bat.call("backup_save");
+    if (r.ok) bat.toast(`Saved: ${r.name} (${r.words}).`, "ok", 9000);
+    else if (!r.cancelled) bat.toast(r.message, "error", 9000);
+  }
+
+  async loadBackup() {
+    await bat.saveAll();
+    const f = await bat.call("backup_open");
+    if (!f.ok) return f.cancelled ? null : bat.toast(f.message, "error", 9000);
+    const size = f.size > 99999 ? `${(f.size / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(f.size / 1000))} KB`;
+    const from = f.day ? `saved on ${f.day}${f.version ? " with AutoKit " + f.version : ""}, ${size}` : size;
+    const a = await factsDialog(f.all ? "Load this backup?" : "Add what is in this backup?", [
+      {head: "The file", lines: [`${f.name} (${from})`]},
+      {head: "In it", lines: [f.words[0].toUpperCase() + f.words.slice(1)]},
+      ...(f.newer ? [{head: "Good to know", kind: "warn", lines: [`This file is from a newer AutoKit (${f.version}). Better update AutoKit first.`]}] : []),
+      f.all ? {head: "What happens", kind: "warn", lines: [f.now ? `It replaces everything that is in AutoKit now: ${f.now}.` : "It replaces everything that is in AutoKit now.",
+        "AutoKit closes and opens again. For one day you can undo it."]}
+        : {head: "What happens", lines: ["This backup has only macros and profiles. They are added to what you have, and nothing is replaced."]}],
+      [{label: "Cancel", value: null}, {label: f.all ? "Load it" : "Add them", value: true, primary: true}], {check: f.bin ? "Then delete the .zip file (it goes to the recycle bin)" : "Then delete the .zip file (for good: its drive has no recycle bin)"});
+    if (!a || !a.value) return;
+    bat.toast("Loading the backup...", "info", 20000);
+    const r = await bat.call("backup_load", a.checked);
+    if (!r.ok) return bat.toast(r.message, "error", 9000);
+    if (r.again) return bat.toast("AutoKit opens again in a moment...", "info", 20000);
+    bat.toast(`Added: ${r.count} ${r.count === 1 ? "file" : "files"}.${r.problems.length ? " Not added: " + r.problems.join(", ") + "." : ""}${ZIP_WORDS[r.zip] || ""}`,
+      r.problems.length ? "warn" : "ok", 9000);
   }
 
   /* The uninstall window is a program of its own (it can delete AutoKit, AutoKit cannot delete itself). */
   async uninstall() {
-    await Promise.all(Object.values(bat.pages).filter(p => p.saveNow).map(p => p.saveNow(false)));
+    await bat.saveAll();
     const r = await bat.call("uninstall");
     if (r.ok) return bat.toast("The uninstall window opens...", "info", 5000);
     if (r.message) return bat.toast(r.message, "error", 7000);

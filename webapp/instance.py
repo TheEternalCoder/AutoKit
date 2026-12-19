@@ -62,17 +62,29 @@ class OnlyOne:
         return True
 
     # -- which window is it? ----------------------------------------------------------------------
-    def window_is(self, hwnd) -> None:
-        """Called by the one that runs, once its window is there."""
+    def window_is(self, hwnd, waiting: bool = False) -> None:
+        """Called by the one that runs, once its window is there. waiting: it has none yet, it waits next to the clock."""
         try:
-            storage.write_json_atomic(os.path.join(str(self.folder), FILE), {"pid": os.getpid(), "window": int(hwnd or 0)})
+            storage.write_json_atomic(os.path.join(str(self.folder), FILE), {"pid": os.getpid(), "window": int(hwnd or 0), **({"waiting": True} if waiting else {})})
         except OSError:
             log.warning("Could not write %s", FILE)
 
-    def hand_over(self, file: str) -> None:
-        """A file that was double-clicked: the AutoKit that is open takes it (controller.look_for_file)."""
-        if file:
-            storage.write_json_atomic(os.path.join(str(self.folder), OPEN), {"file": os.path.abspath(file), "time": time.time()})
+    def hand_over(self, file: str, show: bool = False) -> None:
+        """A file that was double-clicked: the AutoKit that is open takes it (controller.look_for_file).
+        show: the one that waits next to the clock opens its window."""
+        if file or show:
+            storage.write_json_atomic(os.path.join(str(self.folder), OPEN), {"file": os.path.abspath(file) if file else "", "show": show, "time": time.time()})
+
+    def wake_other(self, file: str) -> bool:
+        """Does the other AutoKit wait next to the clock, without a window? Then it opens it now."""
+        data = storage.read_json(os.path.join(str(self.folder), FILE), {})
+        if not (isinstance(data, dict) and data.get("waiting")):
+            return False
+        self.hand_over(file, show=True)
+        if IS_WINDOWS:
+            import ctypes
+            ctypes.WinDLL("user32").AllowSetForegroundWindow(int(data.get("pid") or 0))       # (you started this one: its window may be in front)
+        return True
 
     def show_other(self) -> bool:
         """Brings the window of the other AutoKit to the front. False if it has none (yet)."""
@@ -88,14 +100,20 @@ class OnlyOne:
         return True
 
 
-def only_one(ask=None, file: str = "", sleep=time.sleep) -> OnlyOne | None:
+def only_one(ask=None, file: str = "", sleep=time.sleep, quiet: bool = False, again: bool = False) -> OnlyOne | None:
     """The lock when this start may go on, or None when it must end (the other window is
     shown, and it takes the `file` that was double-clicked). `ask(text)` -> True: start anyway
-    (the other one does not answer)."""
+    (the other one does not answer). quiet: Windows started this one, so it shows nothing.
+    again: AutoKit starts itself again, the other one is just ending."""
     one = OnlyOne()
-    end = time.monotonic() + WAIT
+    end = time.monotonic() + (25 if again else WAIT)
     while not one.take():
-        if one.show_other():
+        if quiet:
+            return None
+        if not again and one.wake_other(file):
+            log.info("AutoKit waited next to the clock: it opens its window")
+            return None
+        if not again and one.show_other():
             one.hand_over(file)
             log.info("AutoKit is open already: its window was shown")
             return None

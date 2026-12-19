@@ -20,6 +20,7 @@ from core.inputs import Inputs
 from core.runner import ToolRunner
 from core.settings import Settings
 from core.state import AppState
+from core.versions import newer, numbers
 from core.winapi import windll
 from . import share
 from .loop import AppLoop
@@ -39,6 +40,7 @@ APP_KEYS = {          # the app's own hotkeys: name -> (what it does, its defaul
     "macro_pause": ("Pause a macro, then go on", PAUSE_KEY),
 }
 WATCH_MS = 70         # Screen Info / picking: about 14 mouse updates per second
+PAGES = ("home", "settings", "autoclicker", "macro", "autopress", "screenfinder", "screeninfo", "detector", "timing", "imagelibrary")
 SETTABLE = re.compile(r"^(appearance\.(theme|accent)|cards\.[a-z_]+|ui\.[a-z_.]+)$")
 _LINE_RE = re.compile(r"^Line (\d+): (.*)$", re.S)
 
@@ -404,6 +406,15 @@ class AppController:
         self.page_connected = False   # the page asked for its data: it can answer hotkeys
         self._hotkey_jobs: dict = {}
         self.window_hwnd = None       # our window (set by main_web once it is on screen)
+        self.waiting = False          # Windows started AutoKit: no window yet, only the small icon next to the clock
+        self.wake = threading.Event()           # ... and now it opens its window (or ends: quit)
+        self.quit = False
+        self.again = False            # AutoKit closes and opens again (a backup was loaded)
+        self.loaded = None            # a backup was loaded just now (webapp/backup.py: finish)
+        self.updated = False          # the first start of this version
+        self._backup_file = None      # the backup that you chose, until you say yes
+        self._choosing = threading.Lock()       # one "Open" or "Save as" window at a time
+        self.ask_open = self.ask_save = None    # tests: pretend windows
         self.no_tour = False          # the self-test and the tests: no first-run tour
         self._file_waiting = ""       # a file that was double-clicked, until the page is there
         self._page_ready = False
@@ -467,6 +478,7 @@ class AppController:
         bus.on("running_changed", lambda tool_id, value: self.app_event(
             "a tool starts" if value else "a tool stops", tool_id))
         bus.on("running_changed", lambda tool_id, value: self.tray and self.tray.update())
+        bus.on("running_changed", self._sound)
         bus.on("emergency_stop", self.emergency_stop)
         bus.on("tool_hotkey", self._on_tool_hotkey)
         bus.on("tool_log", lambda tool_id, run_id, rows, dropped: self.push(
@@ -495,8 +507,25 @@ class AppController:
             if tool.runnable:
                 self._register_tool_hotkey(tool)
 
+        self.updated = self._new_version()
+
+    def _new_version(self) -> bool:
+        """Is this the first start after an update? (Not the first start of all, and nobody knows it when the settings were damaged.)"""
+        saved = self.settings.get("updates")
+        seen = saved.get("seen") if isinstance(saved, dict) else None
+        if seen != paths.VERSION:
+            self.settings.set("updates.seen", paths.VERSION)
+        return newer(paths.VERSION, seen) if isinstance(seen, str) and numbers(seen) else not (self.settings.first or self.settings.recovered)
+
+    def _sound(self, tool_id: str, on: bool) -> None:
+        """A short sound when a tool starts or stops (a switch in Settings, off at first)."""
+        tool = self.tools.get(tool_id)
+        if self.settings.get("ui.sounds") is True and not (tool is not None and tool.hotkey_mode() == "hold"):       # (you feel your finger on the key)
+            from core import blip
+            blip.play("start" if on else "stop")
+
     def start_hotkeys(self) -> None:
-        """Called once the window is on screen."""
+        """Called once the window is on screen (or AutoKit waits next to the clock)."""
         if not self.hotkeys.start():
             self.toast("Hotkeys could not start. Check that pynput is installed.", "error", 8000)
         self.started = True
@@ -543,7 +572,16 @@ class AppController:
             self.timing.tool_message(message)      # the screen overlays follow the tools
 
     def toast(self, text: str, kind: str = "info", ms: int = 3500) -> None:
+        if self.waiting:                             # there is no window that could show it
+            if self.tray is not None and kind in ("warn", "error"):
+                self.tray.say(text)
+            return
         self.push({"t": "toast", "kind": kind, "text": text, "ms": ms})
+
+    def wait_hidden(self, on: bool) -> None:
+        """No window yet, only the small icon next to the clock (main_web.wait_next_to_the_clock)."""
+        self.waiting = on
+        self.pusher.sleeping = on                    # (nobody reads the messages: the page gets everything when it opens)
 
     def _notice(self) -> str:
         """Something the user must know at the start (once): the settings file was damaged."""
@@ -583,6 +621,9 @@ class AppController:
             "discord": self.discord_state(),
             "blocked_games": self.guard.games(),
             "update": self.updates.state(),
+            "updated": self.updated and not self.loaded,
+            "loaded": self.loaded,
+            "undo_until": self._undo_until(),
             "notice": self._notice(),
             "special_keys": list(keys.SPECIAL_KEYS),
             "key_labels": self.keys.labels(),
@@ -596,6 +637,9 @@ class AppController:
             "stats": self.stats.state(),
             "tour": not s.get("ui.tour_done") and not self.no_tour,
             "tray": s.get("ui.tray") is not False,
+            "sounds": s.get("ui.sounds") is True,
+            "start_with_windows": self.start_state(),
+            "page": s.get("ui.page") if s.get("ui.page") in PAGES else "home",
             "sidebar": s.get("ui.sidebar") if s.get("ui.sidebar") in ("icons", "names") else "",
             "whole_screen": "all" if s.get("ui.whole_screen") == "all" else "main",
             "hotkey_table": self.hotkey_table(),
@@ -609,6 +653,9 @@ class AppController:
         self.settings.set(key, value)
         if key == "ui.tray":
             self.apply_tray()
+        if key == "ui.sounds" and value is True:
+            from core import blip
+            blip.play("start")                       # (so you know how it sounds)
         if key == "ui.whole_screen":
             self.apply_whole_screen()
         return True
@@ -621,10 +668,10 @@ class AppController:
     # -- the icon in the taskbar corner (tray) ---------------------------------------------------------
     def apply_tray(self) -> None:
         from . import tray
-        want = self.settings.get("ui.tray") is not False
-        if want and self.tray is None and tray.AVAILABLE and self.window_hwnd is not None:
+        want = self.settings.get("ui.tray") is not False or self.waiting
+        if want and self.tray is None and tray.AVAILABLE and (self.window_hwnd is not None or self.waiting):
             self.tray = tray.Tray(self)
-            if not self.tray.start():
+            if not self.tray.start() and not self.waiting:       # (while Windows starts, the taskbar may not be there yet)
                 log.warning("The tray icon could not start")
                 self.tray = None
         elif not want and self.tray is not None:
@@ -1091,6 +1138,9 @@ class AppController:
         return out
 
     def _on_record_hotkey(self) -> None:
+        if self.waiting:
+            self.toast("Open AutoKit's window before you record: click its icon next to the clock.", "warn")
+            return
         if self.recorder is not None:
             self.record_stop()
             return
@@ -1115,6 +1165,8 @@ class AppController:
     # -- which page is on screen (Screen Info shows the mouse only while it is open) ---------------
     def page_shown(self, page_id) -> bool:
         self.visible_page = page_id if isinstance(page_id, str) else None
+        if self.visible_page in PAGES:
+            self.settings.set("ui.page", self.visible_page)        # AutoKit opens there the next time
         if self._pick is not None and self.visible_page not in (None, self._pick[0]):
             self.pick_cancel()                 # you went to another page: F9 is not for the old one any more
         self._watch_update()
@@ -1287,24 +1339,32 @@ class AppController:
         return {"ok": True}
 
     def open_place(self, which: str) -> dict:
-        """Settings > About: open the data folder, the project page, the page of the newest
-        version or the license (only these; the page cannot open anything else)."""
+        """Opens the data folder, the project page, the page of the newest version, the page of this
+        version or the license (only these; the page cannot open anything else). The focus goes there."""
+        from core import front
+
         from .update import PAGE
-        places = {"data": str(paths.data_dir()), "project": paths.PROJECT_URL, "license": paths.LICENSE_URL, "release": PAGE}
+        places = {"data": str(paths.data_dir()), "project": paths.PROJECT_URL, "license": paths.LICENSE_URL, "release": PAGE,
+                  "this": f"{paths.PROJECT_URL}/releases/tag/{paths.VERSION.lower()}"}
         target = places.get(str(which))
         if target is None:
             return {"ok": False}
         self.opened = target                     # (for the tests)
+
+        def start():
+            if hasattr(os, "startfile"):
+                os.startfile(target)             # noqa: S606  (the folder in Explorer, the page in your browser)
+            else:
+                import webbrowser
+                webbrowser.open(target)
         if not getattr(self, "no_open", False):
-            try:
-                if which == "data" and hasattr(os, "startfile"):
-                    os.startfile(target)          # noqa: S606  (a folder in Explorer)
-                else:
-                    import webbrowser
-                    webbrowser.open(target)
-            except OSError as exc:
-                return {"ok": False, "message": str(exc)}
+            self.open_in_front(start, front.is_folder_window if which == "data" else front.is_browser_window)
         return {"ok": True}
+
+    def open_in_front(self, start, is_it=None):
+        """Something opens outside of AutoKit: its window gets the focus."""
+        from core import front
+        return front.later(start, self.window_hwnd, is_it, lambda text: self.toast(f"It could not be opened: {text}", "error", 7000))
 
     def set_window(self, hwnd) -> None:
         self.window_hwnd = hwnd
@@ -1317,17 +1377,144 @@ class AppController:
         from . import desktop
         desktop.restore(self.window_hwnd)
 
+    def window_show(self) -> None:
+        """The icon next to the clock: the window, in front."""
+        from . import desktop
+        if self.waiting:
+            self.wake.set()
+        else:
+            desktop.show(self.window_hwnd)
+
+    def window_close(self) -> None:
+        """Ends AutoKit, like the X of its window."""
+        from . import desktop
+        if self.waiting:
+            self.quit = True
+            self.wake.set()
+        else:
+            desktop.close(self.window_hwnd)
+
+    # -- Start with Windows ----------------------------------------------------------------------------
+    def start_state(self) -> dict:
+        """{"can": only the installed AutoKit can do it, "on"}"""
+        from core import installed
+        can = installed.is_installed_copy()
+        return {"can": can, "on": can and installed.starts_with_windows()}
+
+    def start_with_windows(self, on: bool) -> dict:
+        from core import installed
+        ok = False
+        if self.start_state()["can"]:
+            try:
+                ok = installed.set_start_with_windows(bool(on))
+            except OSError:
+                log.exception("Start with Windows")
+        return dict(self.start_state(), ok=ok, message="" if ok else "Windows did not let AutoKit change that.")
+
+    # -- backups (webapp/backup.py) ---------------------------------------------------------------------
+    def _choose(self, ask):
+        """One of Windows' own windows, in front and over AutoKit's (which waits for it). ask(AutoKit's window) -> what
+        you chose. Never on the app's thread."""
+        from core import front
+        if not self._choosing.acquire(blocking=False):
+            return None
+        try:
+            with front.Stage(self.window_hwnd):
+                return ask(self.window_hwnd)
+        finally:
+            self._choosing.release()
+            if self.window_hwnd:
+                from core import winutil
+                winutil.to_front(self.window_hwnd)
+
+    def backup_save(self) -> dict:
+        """Everything in one .zip file, where you choose. (It waits for you: never on the app's thread.)"""
+        from core import installed
+
+        from . import backup, desktop
+        try:
+            path = self._choose(lambda me: (self.ask_save or desktop.ask_where_to_save)(
+                me, f"AutoKit backup {time.strftime('%Y-%m-%d')}.zip", "AutoKit backup", ".zip", installed.known_folder("documents")))
+            if path is None:
+                return {"ok": False, "cancelled": True, "message": ""}
+            self.loop.call(self._flush)
+            self.loop.call(self.stats.save)
+            backup.export(self, path, True)
+            info = backup.look(path)
+        except (OSError, ValueError) as exc:
+            log.exception("The backup could not be saved")
+            return {"ok": False, "message": f"The backup could not be saved: {getattr(exc, 'strerror', None) or exc}"}
+        log.info("A backup was saved")
+        return {"ok": True, **{k: info[k] for k in ("name", "words", "size")}}
+
+    def backup_open(self) -> dict:
+        """You choose a backup: what is in it? Nothing is changed. (It waits for you, too.)"""
+        from core import installed
+
+        from . import backup, desktop
+        self._backup_file = None
+        try:
+            path = self._choose(lambda me: (self.ask_open or desktop.ask_which_file)(me, "AutoKit backup", ".zip", installed.known_folder("documents")))
+            if path is None:
+                return {"ok": False, "cancelled": True, "message": ""}
+            info = backup.look(path)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "message": str(exc)}
+        self._backup_file = path
+        return {"ok": True, **{k: info[k] for k in ("name", "words", "size", "day", "version", "all")}, "now": backup.now_there(),
+                "newer": newer(info["version"], paths.VERSION), "bin": backup.has_bin(path)}
+
+    def backup_load(self, delete: bool) -> dict:
+        """You said yes: AutoKit takes everything from it and opens again. (A backup with only macros and profiles: they are added.)"""
+        from . import backup
+        path, self._backup_file = self._backup_file, None
+        if not path:
+            return {"ok": False, "message": "Choose the backup again."}
+        try:
+            info = backup.look(path)
+            if info["all"]:
+                self.loop.call(self.emergency_stop)
+                backup.load(path, delete)
+                self._start_again()
+                return {"ok": True, "again": True}
+            count, problems = backup.add_files(self, path, info["files"])
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "message": str(exc)}
+        done = backup.delete_zip(path) if delete and count and not problems else "not deleted" if delete else ""
+        self.loop.call(self.library_changed)
+        return {"ok": True, "again": False, "count": count, "problems": problems, "zip": done}
+
+    def backup_undo(self) -> dict:
+        from . import backup
+        try:
+            if not backup.undo():
+                return {"ok": False, "message": "What was there before is not there any more."}
+        except OSError as exc:
+            log.exception("Undo")
+            return {"ok": False, "message": f"It did not work: {exc}"}
+        self._start_again()
+        return {"ok": True}
+
+    def backup_seen(self) -> bool:
+        """The note about the loaded backup was closed. (Settings > Backup still has Undo.)"""
+        self.loaded = None
+        return True
+
+    def _undo_until(self) -> int:
+        from . import backup
+        return backup.undo_until()
+
+    def _start_again(self) -> None:
+        self.again = True
+        self.loop.after(250, self.window_close)                 # (first the page gets its answer)
+
     def uninstall(self) -> dict:
         """Settings > About: the uninstall window (the same one that Windows' Settings > Apps opens)."""
         from core import installed
         if not installed.is_installed_copy():
             return {"ok": False, "folder": str(paths.APP_DIR), "data": str(paths.data_dir())}
         import tempfile
-        try:
-            installed.start_program([str(paths.APP_DIR / installed.UNINSTALL_EXE)], tempfile.gettempdir())
-        except OSError as exc:
-            log.exception("The uninstall window could not start")
-            return {"ok": False, "message": f"The uninstall window could not open: {exc}"}
+        self.open_in_front(lambda: installed.start_program([str(paths.APP_DIR / installed.UNINSTALL_EXE)], tempfile.gettempdir()))
         return {"ok": True}
 
     def window_full(self, on: bool) -> bool:
@@ -1651,7 +1838,7 @@ class AppController:
         """Twice a second: was a file double-clicked while this AutoKit is open? (Its start left the name here.)"""
         from .instance import OPEN
         path = paths.data_dir() / OPEN
-        if not self._page_ready or not path.exists():
+        if not (self._page_ready or self.waiting) or not path.exists():
             return
         from core import storage
         data = storage.read_json(path, {})
@@ -1659,8 +1846,14 @@ class AppController:
             path.unlink()
         except OSError:
             return
-        if isinstance(data, dict) and abs(time.time() - float(data.get("time") or 0)) < 60:
-            self.open_file(str(data.get("file") or ""))
+        if not isinstance(data, dict) or abs(time.time() - float(data.get("time") or 0)) > 60:
+            return
+        if self.waiting:                             # (AutoKit was started by hand, or a setup wants it to end)
+            self.quit = bool(data.get("quit"))
+            self._file_waiting = str(data.get("file") or "")
+            self.wake.set()
+        elif data.get("file"):
+            self.open_file(str(data["file"]))
 
     def open_file(self, file: str) -> bool:
         """The page looks into the file and asks what to do with it (like Import). Nothing starts."""

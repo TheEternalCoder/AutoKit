@@ -26,6 +26,7 @@ class Pusher:
         self._send = send          # function(js_code) - set when the window exists
         self._queue: list = []
         self._lock = threading.Lock()
+        self.sleeping = False      # there is no window at all yet: nothing is kept for it
         self._wake = threading.Event()
         self._last = 0.0
         self.count = 0             # how many messages so far; each one carries its number ("_n")
@@ -44,6 +45,8 @@ class Pusher:
         self._send = None
 
     def push(self, message: dict) -> None:
+        if self.sleeping:
+            return
         with self._lock:
             self.count += 1
             self._queue.append(dict(message, _n=self.count))
@@ -183,6 +186,25 @@ class Api:
     def uninstall(self):
         return self._call(self._ctl.uninstall)
 
+    def start_with_windows(self, on=True):
+        return self._call(self._ctl.start_with_windows, bool(on))
+
+    # -- Settings > Backup (saving, choosing and unpacking take a while: not on the app thread)
+    def backup_save(self):
+        return self._ctl.backup_save()
+
+    def backup_open(self):
+        return self._ctl.backup_open()
+
+    def backup_load(self, delete=False):
+        return self._ctl.backup_load(bool(delete))
+
+    def backup_undo(self):
+        return self._ctl.backup_undo()
+
+    def backup_seen(self):
+        return self._ctl.backup_seen()
+
     def clipboard_text(self):
         """For Paste in the menu of a text box (only the window of pywebview needs it)."""
         from core import winutil
@@ -304,6 +326,12 @@ class Api:
 
     def update_ask(self):
         return self._call(self._ctl.updates.ask, True)
+
+    def update_now(self):
+        return self._call(self._ctl.updates.update_now)
+
+    def update_cancel(self):
+        return self._call(self._ctl.updates.cancel)
 
     # the games where AutoKit stays off
     def games_set(self, names):
