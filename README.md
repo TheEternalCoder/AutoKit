@@ -18,14 +18,17 @@
 
 ## Download
 
-| | The app (just run it) | The source code (Python) |
+| | The app | The source code (Python) |
 |---|---|---|
-| **AutoKit V2.1.0** (the newest: every tool, 52 fixes, macro blocks) | [AutoKit_V2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2_App.exe) | [AutoKit_V2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2_Source.zip) |
-| **AutoKit V2** (the first V2) | [AutoKit_V2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2/AutoKit_V2_App.exe) | [AutoKit_V2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2/AutoKit_V2_Source.zip) |
+| **AutoKit V2.2.0** (the newest) | [AutoKit_V2.2.0_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.0/AutoKit_V2.2.0_App.exe) | [AutoKit_V2.2.0_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.2.0/AutoKit_V2.2.0_Source.zip) |
+| AutoKit V2.1.0 | [AutoKit_V2.1.0_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2.1.0_App.exe) | [AutoKit_V2.1.0_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V2.1.0_Source.zip) |
+| AutoKit V2 (the first V2) | [AutoKit_V2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2/AutoKit_V2_App.exe) | [AutoKit_V2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2/AutoKit_V2_Source.zip) |
 | **AutoKit V1 basic** (small and simple) | [AutoKit_V1_Basic_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V1_Basic_App.exe) | [AutoKit_V1_Basic_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.1.0/AutoKit_V1_Basic_Source.zip) |
 
-Needs **Windows 10 or 11**. The app is one file: download it and double-click it. Nothing to install.
-What changed in each version: [Releases](https://github.com/TheEternalCoder/AutoKit/releases).
+Needs **Windows 10 or 11**. **V2.2.0**: double-click the file and click **Install**; after a few seconds AutoKit opens. It needs no
+admin rights, and it updates an older version (your settings, macros and profiles stay). You can uninstall it whenever you want, in
+AutoKit's Settings or in Windows' Settings > Apps, and it leaves no files behind. The older versions and V1 basic need no
+installing: double-click the file and it runs. What changed in each version: [Releases](https://github.com/TheEternalCoder/AutoKit/releases).
 
 > **"Windows protected your PC"?** The app is not signed (signing costs money every year), so
 > Windows does not know it yet. Click **More info**, then **Run anyway**. Some antivirus programs
@@ -41,7 +44,7 @@ AutoKit is free, has no ads, and all of its code is here to read. Both apps were
 | AutoKit_V2_App.exe (the first one, V2) | [2 of 67 flagged it](https://www.virustotal.com/gui/file/12de857dabed310bfd71f795bd61a98be951a1f7b8c1afc90db99defc2f4a3e4) |
 | AutoKit_V1_Basic_App.exe | [1 of 61 flagged it](https://www.virustotal.com/gui/file/3c65b28c4063d070568b59c80a9cc5dd7219b469feb789aed1bf8bcf443e8453) |
 
-These few warnings are false alarms that are common for Python apps turned into an .exe with PyInstaller. Microsoft's warning is a machine-learning guess (its name ends in "!ml"), and it has been reported to Microsoft. AutoKit only clicks and presses keys when you start one of its tools, and it does not collect or send any of your data. Once a day it asks GitHub if there is a newer version (you can turn that off in Settings > About).
+These few warnings are false alarms that are common for Python apps turned into an .exe with PyInstaller. Microsoft's warning is a machine-learning guess (its name ends in "!ml"), and it has been reported to Microsoft. AutoKit only clicks and presses keys when you start one of its tools, and it does not collect or send any of your data. It is installed for your Windows account only (in `AppData\Local\Programs\AutoKit`); your settings and macros are in `AppData\Roaming\AutoKit`. Once a day it asks GitHub if there is a newer version (you can turn that off in Settings > About).
 
 ## What AutoKit V2 does
 
@@ -57,12 +60,13 @@ These few warnings are false alarms that are common for Python apps turned into 
 | **Image Library** | The pictures that Screen Finder, the Detector and macros look for | |
 
 **Esc stops everything**, from any window. Every hotkey can be changed in Settings.
-Also: AFK mode (work only while your game is in front), profiles that you can share as one file, a list of games
-where AutoKit stays off, 6 themes and 7 accent colors, a tray icon, stats with a chart, a first-run tour, and a
+Also: AFK mode (work only while your game is in front), profiles and macros as files that you can share with friends, a list
+of games where AutoKit stays off, 6 themes and 7 accent colors, a tray icon, stats with a chart, a first-run tour, and a
 self-test that checks the whole app on your own PC with the real mouse and keyboard.
 
-**New in V2.1.0:** macro blocks, several macros, AFK mode, Share and Import, Discord messages, and 52 fixes.
-The whole list is in [CHANGES.txt](CHANGES.txt).
+**New in V2.2.0:** AutoKit is installed like any other app and opens in half a second (before: 3), it has its own uninstall window, your macro has
+more than twice as much room (and a full-size button), Windows' own Save and Share windows, files that open with a double-click,
+and a sidebar with only icons if you want. The whole list is in [CHANGES.txt](CHANGES.txt).
 
 <p align="center">
   <img src="screenshots/macro.png" width="49%" alt="The Macro page">
@@ -107,7 +111,7 @@ F9 picks a spot, Esc stops everything.
 2. Download and extract the source code, then in that folder: `pip install -r requirements.txt`
 3. Double-click **Run AutoKit.bat**.
 
-More in [Guide.txt](Guide.txt). **Build App.bat** makes the .exe yourself (with PyInstaller) and checks it.
+More in [Guide.txt](Guide.txt). With **Build App.bat** you can make the .exe yourself (with PyInstaller); it also checks it.
 **Run SelfTest.bat** tests everything on your PC (do not touch the mouse or keyboard while it runs).
 
 ## Fair play

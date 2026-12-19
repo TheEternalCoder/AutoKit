@@ -17,86 +17,88 @@ class MacroPage {
     this.stepBtn = el('<button class="btn run-extra" title="Run one line, then pause again">⏭ Next line</button>');
     this.pauseBtn.onclick = () => bat.call(this.paused ? "macro_resume" : "macro_pause");
     this.stepBtn.onclick = () => bat.call("macro_step");
-    this.runbar.button.after(this.pauseBtn, this.stepBtn);   // after: ".runbar button" stays Start / Stop
+    this.runbar.button.after(this.pauseBtn, this.stepBtn);
 
-    // -- the code
-    const code = card("Code", `<span class="grow"></span><span class="check-label"></span>
-      <button class="btn examples">Examples ▾</button><button class="btn insert">Insert ▾</button><button class="btn rec"></button><button class="btn check">Check</button>`);
-    code.classList.add("macro-code");
-    code.dataset.minw = 400;
-    this.checkLabel = code.querySelector(".check-label");
-    code.querySelector(".check").onclick = () => this.checkNow(true);
-    this.recBtn = code.querySelector(".rec");
-    this.recBtn.onclick = () => this.toggleRecord();
-    this.insertBtn = code.querySelector(".insert");
-    this.insertBtn.onclick = () => this.menu.toggle();
-    const w = bat.data.macro_words;
-    this.editor = new CodeEditor({keywords: new Set(w.keywords), commands: new Set(w.commands), builtins: new Set(w.builtins)}, {
-      onChange: () => this.changed(), onSave: () => this.saveNow(true), onCheck: () => this.checkNow(true),
-      onCaret: before => this.signature(before), complete: word => this.completions(word)});
-    this.foot = el('<div class="code-foot"></div>');
-    const bottom = el(`<div class="code-bottom"><button class="btn btn-sm ai" title="Copies your code, what is wrong with it, and the whole macro language as one text. Paste it into a chat with an AI and ask your question. (Is there a password in your code? Take it out first.)">Copy for AI</button><button class="btn btn-sm lang" title="Save the whole macro language as a text file, where you choose: the rules, every command, the examples and the key names. For you, or to give to an AI so it can write macros for you.">⤓ Language .txt</button></div>`);
-    bottom.prepend(this.foot);
+    // -- how often it runs, and the test mode: next to the Start button
+    this.repeat = seg(["Once", "Times", "Loop"], "Once", v => this.repeatChanged(v, true));
+    this.count = el('<input class="input" inputmode="numeric" maxlength="7" title="How many times the code runs. Variables start fresh each time.">');
+    this.countWrap = el('<span class="run-count"><span class="dim">times</span></span>');
+    this.countWrap.prepend(this.count);
+    this.count.addEventListener("input", () => this.saveSoon());
+    this.testMode = toggleButton("Test mode", on => {
+      this.saveSoon();
+      this.testChanged();
+      if (on) bat.toast("Test mode: nothing is really clicked or typed. The Log shows what the macro would do.", "warn", 6000);
+    }, "The macro runs (and reads the screen), but every click, key and move is only written in the Log.");
+    const mode = el('<div class="run-mode"></div>');
+    mode.append(this.testMode, this.repeat, this.countWrap);
+    this.runbar.statusEl.after(mode);
+
+    // -- above the code: the macros (tabs), and what you can put into the code
+    const code = el('<div class="card macro-code"></div>');
     this.macros = bat.data.macros;                  // the tabs: several macros (macros.js)
     this.runId = null;                              // the macro that runs (or ran last)
     this.tabsEl = el('<div class="macro-tabs" role="tablist"></div>');
     this.tabsEl.addEventListener("wheel", e => { if (e.deltaY && !e.shiftKey) { this.tabsEl.scrollLeft += e.deltaY; e.preventDefault(); } }, {passive: false});
-    this.blocks = new BlocksView(this);             // the same macro as blocks (blocks.js)
     this.view = seg(["Code", "Blocks"], "Code", v => this.setView(v, true));
     this.view.classList.add("macro-view");
     this.view.title = "The same macro, as code or as blocks to drag";
-    const bar = el('<div class="macro-bar"></div>');
-    bar.append(this.tabsEl, this.view);
-    code.append(bar, this.editor.el, this.blocks.el, bottom);
-    this.menu = new InsertMenu(this, this.insertBtn);
-    this.examplesBtn = code.querySelector(".examples");
-    this.examples = new ExamplesMenu(this, this.examplesBtn);
-    this.examplesBtn.onclick = () => this.examples.toggle();
-    code.querySelector(".lang").onclick = () => saveLanguageFile();
-    code.querySelector(".ai").onclick = () => this.copyForAI();
-    this.buildWords();
-    this.signature("");
-    this.recording = !!bat.data.recording;
-    this.updateRecordButton();
+    const bar = el(`<div class="macro-bar"><div class="macro-tools"><button class="btn examples">Examples ▾</button><button class="btn insert">Insert ▾</button>
+      <span class="split-btn"><button class="btn rec"></button><button class="btn rec-more" title="What is recorded">▾</button></span>
+      <button class="btn files">Save / Share ▾</button><button class="btn full"></button></div></div>`);
+    const tools = bar.querySelector(".macro-tools");
+    tools.prepend(this.view);
+    bar.prepend(this.tabsEl);
+    this.recBtn = tools.querySelector(".rec");
+    this.recBtn.onclick = () => this.toggleRecord();
+    this.insertBtn = tools.querySelector(".insert");
+    this.insertBtn.onclick = () => this.menu.toggle();
+    this.fullBtn = tools.querySelector(".full");
+    this.fullBtn.onclick = () => this.setFull(!this.full);
 
-    // -- run settings
-    const run = card("Run");
-    run.dataset.minw = 280;
-    this.repeat = seg(["Once", "Times", "Loop"], "Once", v => this.repeatChanged(v, true));
-    this.count = el('<input class="input" style="width:84px" inputmode="numeric" maxlength="7">');
-    this.countWrap = el('<span class="row" style="gap:6px"></span>');
-    this.countWrap.append(this.count, el('<span class="dim">times</span>'));
-    this.count.addEventListener("input", () => this.saveSoon());
-    this.repeat.classList.add("title-seg");       // in the title row: the side column stays short
-    run.querySelector(".card-title").append(this.repeat);
-    this.repeatInfo = el('<div class="hint"></div>');
-    const row = el('<div class="row run-row"></div>');
-    row.append(this.countWrap, this.repeatInfo);
-    this.testMode = switchRow("Test mode: nothing is really clicked or typed", false, () => { this.saveSoon(); this.testChanged(); });
-    this.testMode.classList.add("small", "test-row");
-    this.testMode.title = "The macro runs (and reads the screen), but every click, key and move is only written in the Log.";
-    run.append(row, this.testMode);
+    // -- the code
+    const w = bat.data.macro_words;
+    this.editor = new CodeEditor({keywords: new Set(w.keywords), commands: new Set(w.commands), builtins: new Set(w.builtins)}, {
+      onChange: () => this.changed(), onSave: () => this.saveNow(true), onCheck: () => this.checkNow(true),
+      onCaret: before => this.signature(before), complete: word => this.completions(word)});
+    this.blocks = new BlocksView(this);             // the same macro as blocks (blocks.js)
 
-    // -- problems and log
-    const out = el('<div class="card"></div>');
-    out.dataset.minw = 280;
-    out.dataset.fill = "1";
-    const head = el('<div class="panel-tabs"></div>');
-    this.tabs = seg(["Problems", "Variables", "Log"], "Problems", v => this.showTab(v));
-    this.clearBtn = el('<button class="btn btn-sm" style="margin-left:auto">Clear</button>');
-    this.clearBtn.onclick = () => this.logEl.replaceChildren();
-    head.append(this.tabs, this.clearBtn);
+    // -- below it: the problems, the variables and the log (a click opens them)
+    this.out = el('<div class="macro-out" hidden><div class="out-grip" title="Drag to resize"></div></div>');
     this.problemsEl = el('<div class="panel"></div>');
     this.logEl = el('<div class="panel log"></div>');
     this.varsEl = el('<div class="panel vars"></div>');
-    out.append(head, this.problemsEl, this.varsEl, this.logEl);
-    this.renderVars([], false);
-    this.showTab("Problems");
+    this.clearBtn = el('<button class="btn btn-sm out-clear">Clear</button>');
+    this.clearBtn.onclick = () => this.logEl.replaceChildren();
+    this.out.append(this.problemsEl, this.varsEl, this.logEl, this.clearBtn);
+    this.outResize(this.out.querySelector(".out-grip"));
+    this.tabs = el(`<div class="out-tabs" role="tablist"><button role="tab" data-v="Problems" class="check-label" title="The problems in the code (Ctrl+Enter checks it again)"></button>
+      <button role="tab" data-v="Variables" title="The variables and their values while the macro runs">Variables</button><button role="tab" data-v="Log" title="What the macro writes with Log(...), and what it did">Log</button></div>`);
+    this.tabs.value = "";
+    this.checkLabel = this.tabs.querySelector(".check-label");
+    for (const b of this.tabs.children) b.onclick = () => {
+      if (this.tabs.value === b.dataset.v) return this.showTab("", true);
+      this.showTab(b.dataset.v, true);
+      if (b.dataset.v === "Problems") this.checkNow(true);
+    };
+    this.foot = el('<div class="code-foot"></div>');
+    const bottom = el(`<div class="code-bottom"><button class="btn btn-sm ai" title="Copies your code, what is wrong with it, and the whole macro language as one text. Paste it into a chat with an AI and ask your question. (Is there a password in your code? Take it out first.)">Copy for AI</button><button class="btn btn-sm lang" title="Save the whole macro language as a text file, where you choose: the rules, every command, the examples and the key names. For you, or to give to an AI so it can write macros for you.">⤓ Language .txt</button></div>`);
+    bottom.prepend(this.tabs, this.foot);
+    bottom.querySelector(".lang").onclick = () => saveLanguageFile();
+    bottom.querySelector(".ai").onclick = () => this.copyForAI();
+    code.append(bar, this.editor.el, this.blocks.el, this.out, bottom);
+    body.append(code);
 
-    // -- recording
-    const rec = card("Record");
-    rec.dataset.minw = 280;
-    const opt = (key, text, on) => { const r = switchRow(text, on, () => this.saveSoon()); r.classList.add("small"); r.dataset.key = key; return r; };
+    // -- the menus
+    this.menu = new InsertMenu(this, this.insertBtn);
+    this.examplesBtn = tools.querySelector(".examples");
+    this.examples = new ExamplesMenu(this, this.examplesBtn);
+    this.examplesBtn.onclick = () => this.examples.toggle();
+    this.buildWords();
+    this.signature("");
+
+    // -- recording: what is recorded (the small arrow next to Record)
+    const opt = (key, text, on) => { const r = switchRow(text, on, () => { this.saveSoon(); this.summarize(); }); r.classList.add("small"); r.dataset.key = key; return r; };
     this.recOpts = [opt("moves", "Mouse movement", true), opt("clicks", "Clicks and wheel", true),
                     opt("keys", "Keyboard keys", true), opt("type_text", "Letters as Type(...)", true),
                     opt("waits", "Pauses (Wait)", true), opt("minimize", "Minimize this window", true),
@@ -105,27 +107,71 @@ class MacroPage {
       "wherever it is on the screen then. The pictures go into the Image Library.";
     this.recOpts[3].title = "Typed letters become one Type(\"...\") line. Off: every key is its own Press(...).";
     this.recOpts[5].title = "Minimize AutoKit while recording (it comes back when you stop).";
-    rec.querySelector(".card-title").append(keyLabel(el('<span class="hint rec-hint"></span>'), "{record} starts and stops, {emergency} stops too", "{emergency} stops it"));
-    // the options fold away behind a one-line summary, so the side column stays short
-    this.recSummary = el('<button class="rec-summary" title="Show or hide the recording options"><span></span><i>Options ▾</i></button>');
-    this.recSummary.onclick = () => { this.recBox.hidden = !this.recBox.hidden; this.summarize(); };
-    this.recBox = el('<div class="rec-opts" hidden></div>');
+    this.recBox = el('<div class="rec-opts"></div>');
     this.recBox.append(...this.recOpts);
-    for (const r of this.recOpts) r.querySelector("input").addEventListener("change", () => this.summarize());
-    rec.append(this.recSummary, this.recBox);
-    this.recording = false;
+    const recKeys = keyLabel(el('<div class="hint rec-hint"></div>'), "{record} starts and stops, {emergency} stops too", "{emergency} stops it");
+    this.recMenu = new Popover(tools.querySelector(".rec-more"), "What is recorded", [this.recBox, recKeys]);
+    this.recording = !!bat.data.recording;
+    this.updateRecordButton();
     this.lastRecorded = null;
 
-    // -- profiles
+    // -- save and share: the code of the open macro as a file, and the profiles (the code with its run settings)
     this.profiles = new ProfileCard("macro", () => this.collect(), d => this.loadProfile(d));
-    this.profiles.nameNow = () => (this.macros.list.find(m => m.id === this.macros.current) || {name: ""}).name;
+    this.profiles.nameNow = () => this.openOne.name;
+    const codeFile = el(`<div class="card code-files"><div class="card-title"><span>The code of this macro</span></div>
+      <div class="row"><button class="btn saveas" title="Saves the code as a file where you want (Name.akc). It is a text: any editor can open it.">Save as...</button>
+      <button class="btn out" title="Send the code as a file, with the pictures it uses, with an app of this PC (WhatsApp, mail ...): Windows' Share window opens">Share...</button>
+      <button class="btn copyfile" title="Copies the code as a file. Press Ctrl+V in a chat (Discord, WhatsApp, a mail ...) to send it.">Copy file</button></div></div>`);
+    for (const [cls, how] of [["saveas", "save"], ["out", "share"], ["copyfile", "file"]]) codeFile.querySelector("." + cls).onclick = () => this.codeFile(this.openOne, how);
+    this.profiles.el.querySelector(".card-title span").textContent = "Profiles: the code with Once / Times / Loop";
+    this.files = new Popover(tools.querySelector(".files"), "", [codeFile, this.profiles.el]);
 
-    this.board = new Board("macro", {h: [code, {v: [run, rec, out, this.profiles.el]}], weights: [0.62, 0.38]},
-      {fill: true, saved: bat.data.cards.macro, onSave: (k, d) => bat.saveCards(k, d)});
-    body.appendChild(this.board.el);
+    this.setFull(false);
+    this.renderVars([], false);
+    const out = bat.data.macro_out || {};           // the panel below the code, like the last time
+    if (out.h) this.out.style.height = out.h + "px";
+    this.showTab(out.tab || "");
     this.apply(bat.data.macro, false);
     this.running();
     if (bat.data.macro_view === "blocks") this.setView("Blocks");
+  }
+
+  /* Full size: only the code, in a window as big as the screen. The same button goes back. */
+  setFull(on, byWindow = true) {
+    const was = !!this.full;
+    this.full = on;
+    document.documentElement.toggleAttribute("data-full", on);
+    this.fullBtn.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${
+      on ? "M14 2 9.5 6.5M9.5 2.8v3.7h3.7M2 14l4.5-4.5M6.5 13.2V9.5H2.8" : "M9.8 6.2 14 2M10.3 2H14v3.7M6.2 9.8 2 14M2 10.3V14h3.7"}"/></svg>${on ? "Normal size" : "Full size"}`;
+    this.fullBtn.title = on ? "Back to the normal size" : "Only the code, as big as the screen";
+    this.fullBtn.classList.toggle("btn-primary", on);
+    if (was !== on && byWindow) bat.call("window_full", on).catch(() => {});
+  }
+
+  /* The panel below the code gets higher or lower with the mouse. */
+  outResize(grip) {
+    grip.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      const y0 = e.clientY, h0 = this.out.offsetHeight, most = h0 + (this.blocks.active ? this.blocks.el : this.editor.el).offsetHeight - 120;
+      const move = ev => { this.out.style.height = Math.round(Math.max(70, Math.min(most, h0 + y0 - ev.clientY))) + "px"; };
+      const up = () => {
+        for (const [name, f] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) grip.removeEventListener(name, f);
+        grip.classList.remove("drag");
+        this.saveOut();
+      };
+      grip.classList.add("drag");
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("pointerup", up);
+      grip.addEventListener("pointercancel", up);
+    });
+    grip.addEventListener("dblclick", () => { this.out.style.height = ""; this.saveOut(); });
+  }
+
+  saveOut() {
+    bat.data.macro_out = {tab: this.tabs.value, h: parseInt(this.out.style.height, 10) || 0};
+    bat.call("set_setting", "ui.macro_out", bat.data.macro_out);
   }
 
   /* Code or blocks: two ways to look at the same macro. */
@@ -155,7 +201,6 @@ class MacroPage {
       ed.setProblems(this.problemsList);
       ed.goto(line);
     }
-    this.board.prefer("r", on ? [0.72, 0.28] : null);       // blocks need a little more room
     this.insertBtn.style.display = on ? "none" : "";
     this._footShown = "";
     this.signature("");
@@ -165,6 +210,8 @@ class MacroPage {
       (on ? b.space : ed.ta).focus({preventScroll: true});
     }
   }
+
+  get openOne() { return this.macros.list.find(m => m.id === this.macros.current) || {id: this.macros.current, name: "Macro"}; }
 
   // -- settings ---------------------------------------------------------------------------
   collect() {
@@ -201,10 +248,10 @@ class MacroPage {
 
   repeatChanged(v, save) {
     this.countWrap.style.display = v === "Times" ? "" : "none";
-    this.repeatInfo.textContent = {
-      Once: "Runs the code one time.",
-      Times: "Variables start fresh each time.",
-      Loop: `Runs the code again and again until you stop it (${this.tool.hotkey || "the hotkey"} or ${bat.data.emergency}).`,
+    this.repeat.title = {
+      Once: "Once: runs the code one time",
+      Times: "Times: runs the code as often as you say",
+      Loop: `Loop: runs the code again and again until you stop it (${this.tool.hotkey || "the hotkey"} or ${bat.data.emergency})`,
     }[v];
     if (save) this.saveSoon();
   }
@@ -229,10 +276,13 @@ class MacroPage {
 
   hide() {
     this.saveNow(false);
+    if (this.full) this.setFull(false);
     if (this.watching) { this.watching = false; bat.call("macro_watch", false); }
   }
 
   show() {
+    this._shownTab = null;             // (a page that is hidden cannot scroll: now the open macro's tab comes into view)
+    this.renderTabs();
     if (this.tabs.value === "Variables" && !this.watching) { this.watching = true; bat.call("macro_watch", true); }
   }
 
@@ -263,7 +313,7 @@ class MacroPage {
     const tipText = tips.length ? `${tips.length} tip${tips.length === 1 ? "" : "s"}` : "";
     this.checkLabel.textContent = ps.length ? parts.join(", ") : "✓ No problems" + (tipText ? " · 💡 " + tipText : "");
     this.checkLabel.className = "check-label " + (errors ? "error" : (warnings ? "warn" : "ok"));
-    this.tabs.querySelector('[data-v="Problems"]').textContent = ps.length ? `Problems (${ps.length})` : "Problems";
+    this.checkLabel.classList.toggle("on", this.tabs.value === "Problems");
     const frag = document.createDocumentFragment();
     if (!ps.length) frag.appendChild(el('<div class="ok-line">✓  No problems found.</div>'));
     for (const p of ps.slice(0, 200)) {
@@ -283,15 +333,27 @@ class MacroPage {
     this.problemsEl.replaceChildren(frag);
   }
 
-  showTab(name) {
-    this.tabs.set(name);
+  /* Problems, Variables or Log below the code. "" closes the panel. */
+  showTab(name, byUser = false) {
+    this.tabs.value = name;
+    for (const b of this.tabs.children) { b.classList.toggle("on", b.dataset.v === name); b.setAttribute("aria-selected", b.dataset.v === name); }
+    this.out.hidden = !name;
     this.problemsEl.style.display = name === "Problems" ? "" : "none";
     this.varsEl.style.display = name === "Variables" ? "" : "none";
-    this.logEl.style.display = name === "Log" ? "" : "none";
+    this.logEl.style.display = this.clearBtn.style.display = name === "Log" ? "" : "none";
     const watch = name === "Variables";
-    if (watch !== this.watching) { this.watching = watch; bat.call("macro_watch", watch); }
-    this.clearBtn.style.display = name === "Log" ? "" : "none";
-    if (name === "Log") this.logEl.scrollTop = this.logEl.scrollHeight;   // the newest lines
+    if (watch !== !!this.watching) { this.watching = watch; bat.call("macro_watch", watch); }
+    if (name === "Log") {
+      this.logNews(0);
+      this.logEl.scrollTop = this.logEl.scrollHeight;   // the newest lines
+    }
+    if (byUser) this.saveOut();
+  }
+
+  /* The Log is closed: its button says how many lines are new. */
+  logNews(n) {
+    this.newLines = n;
+    this.tabs.querySelector('[data-v="Log"]').textContent = n ? `Log (${n > 999 ? "999+" : n})` : "Log";
   }
 
   // -- running --------------------------------------------------------------------------------
@@ -319,6 +381,7 @@ class MacroPage {
   running() {
     const on = !!bat.tools.macro.running;
     this.runbar.setRunning(on);
+    this.el.classList.toggle("running", on);
     this.renderTabs();
     if (!on) this.setPaused(false);
     this.pauseBtn.style.display = this.stepBtn.style.display = on ? "" : "none";
@@ -390,11 +453,8 @@ class MacroPage {
     if (o.keys) parts.push("Keys");
     if (o.waits) parts.push("Pauses");
     if (o.clicks && o.pictures) parts.push("Pictures");
-    const text = parts.length ? parts.join(" · ") : "Nothing is switched on";
-    this.recSummary.title = "Records: " + (parts.join(", ").toLowerCase() || "nothing") +
+    this.recBtn.title = "Records your mouse and keyboard as a macro: " + (parts.join(", ").toLowerCase() || "nothing is switched on (the small arrow)") +
       (o.keys && o.type_text ? ". Typed letters become Type(...)" : "") + (o.minimize ? ". The window is minimized while recording." : ".");
-    this.recSummary.querySelector("span").textContent = text;
-    this.recSummary.querySelector("i").textContent = this.recBox.hidden ? "Options ▾" : "Hide ▴";
   }
 
   // -- recording ----------------------------------------------------------------------------------
@@ -561,6 +621,7 @@ class MacroPage {
       if (this.paused && m.kind === "running") return;   // it stays "Paused" until Continue
       this.runbar.setStatus(m.text, m.kind);
       if (m.kind === "running" && m.text === "Starting...") {
+        this.logNews(0);
         this.addLog([[null, `── Started${m.macro_name ? ` "${m.macro_name}"` : ""} ${new Date().toLocaleTimeString()} ──`]], "sep");
       }
       if (m.kind === "running" && m.line && this.here) this.editor.setRunLine(m.line, document.activeElement !== this.editor.ta);
@@ -598,6 +659,7 @@ class MacroPage {
       frag.appendChild(row);
     }
     box.appendChild(frag);
+    if (this.tabs.value !== "Log" && cls !== "sep") this.logNews((this.newLines || 0) + rows.length);
     while (box.childElementCount > MAX_LOG) box.firstElementChild.remove();
     if (atBottom) box.scrollTop = box.scrollHeight;
   }
@@ -638,17 +700,18 @@ function choose(title, text, buttons, {firm = false, onOpen = null} = {}) {
    code each time (every command, the examples, your own key names), so it is always up to date. */
 async function saveLanguageFile() {
   const text = await bat.call("macro_reference_text");
-  const r = await saveTextFile(bat.data.language_file || "AutoKit macro language.txt", text);
-  if (r === "saved") bat.toast("Saved the macro language as a text file.", "ok");
-  else if (r === "downloaded") bat.toast("The macro language was saved in your Downloads folder.", "ok", 5000);
+  const {how} = await saveTextFile(bat.data.language_file || "AutoKit macro language.txt", text);
+  if (how === "saved") bat.toast("Saved the macro language as a text file.", "ok");
+  else if (how === "downloaded") bat.toast("The macro language was saved in your Downloads folder.", "ok", 5000);
 }
 
+/* Gives {how: "saved", "downloaded" or "cancelled", name: the name you gave the file}. */
 async function saveTextFile(name, text, {ext = ".txt", type = "text/plain", about = "Text file", raw = false} = {}) {
   if (!raw) text = text.replace(/\n/g, "\r\n");
   if (window.pywebview && bat.api && bat.api.save_file) {      // this window cannot save files itself: Python asks where
     const r = await bat.call("save_file", name, text, about, ext);
     if (!r.ok && !r.cancelled) bat.toast(r.message, "error", 7000);
-    return r.ok ? "saved" : "cancelled";
+    return {how: r.ok ? "saved" : "cancelled", name: r.name || name};
   }
   const blob = new Blob([text], {type});
   if (window.showSaveFilePicker) {
@@ -657,9 +720,9 @@ async function saveTextFile(name, text, {ext = ".txt", type = "text/plain", abou
       const w = await handle.createWritable();
       await w.write(blob);
       await w.close();
-      return "saved";
+      return {how: "saved", name: handle.name || name};
     } catch (e) {
-      if (e && e.name === "AbortError") return "cancelled";
+      if (e && e.name === "AbortError") return {how: "cancelled", name};
     }
   }
   const a = document.createElement("a");
@@ -668,7 +731,7 @@ async function saveTextFile(name, text, {ext = ".txt", type = "text/plain", abou
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-  return "downloaded";
+  return {how: "downloaded", name};
 }
 
 /* The Insert menu: pick a spot / area / color from the screen, blocks, every command.

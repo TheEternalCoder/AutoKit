@@ -11,21 +11,17 @@
    sizes per mouse move. A card can never get smaller than its content (the browser's
    flex minimum), nor narrower than its minimum width.
 
-   Options:
-     fill:  the board fills the page height (no scrolling) - the Macro page.
-            In a v-split, the child with {fill: true} takes the space that is left.
-     key:   where the sizes are saved (settings "cards.<key>").
+   key: where the sizes are saved (settings "cards.<key>").
 */
 "use strict";
 
 class Board {
   constructor(key, spec, opts = {}) {
     this.key = key;
-    this.fill = !!opts.fill;
     this.onSave = opts.onSave || (() => {});
     this.saved = opts.saved || {};
     this.el = document.createElement("div");
-    this.el.className = "board" + (this.fill ? " fill" : "");
+    this.el.className = "board";
     this.nodes = {};
     this.root = this._build(spec, "r", null, 0);
     this.el.appendChild(this.root.el);
@@ -64,11 +60,11 @@ class Board {
   // -- building the tree --------------------------------------------------------------
   _build(spec, id, parent, index) {
     if (spec instanceof HTMLElement) {
-      return {type: "leaf", el: spec, id, parent, index, minW: +(spec.dataset.minw || 220), fill: spec.dataset.fill === "1"};
+      return {type: "leaf", el: spec, id, parent, index, minW: +(spec.dataset.minw || 220)};
     }
     const type = spec.h ? "h" : "v";
     const list = spec.h || spec.v;
-    const node = {type, id, parent, index, children: [], gutters: [], fill: !!spec.fill, el: document.createElement("div")};
+    const node = {type, id, parent, index, children: [], gutters: [], el: document.createElement("div")};
     node.el.className = "split " + type;
     node.el.dataset.id = id;
     list.forEach((child, i) => {
@@ -89,9 +85,7 @@ class Board {
     node.minW = type === "h"
       ? node.children.reduce((s, c) => s + c.minW, 0) + 16 * (node.children.length - 1)
       : Math.max(...node.children.map(c => c.minW));
-    node.fillIndex = type === "v" ? Math.max(0, node.children.findIndex(c => c.fill)) : -1;
-    if (type === "v" && !node.children.some(c => c.fill)) node.fillIndex = -1;
-    if (type === "v" && !this.fill && !parent) {           // the bottom edge of the last card
+    if (type === "v" && !parent) {                         // the bottom edge of the last card
       const g = this._gutter(node, node.children.length - 1, true);
       node.gutters.push(g);
       node.el.appendChild(g);
@@ -169,15 +163,9 @@ class Board {
       return;
     }
     const h = node.sizes[i];
-    if (this.fill && i === node.fillIndex) {
-      s.flex = "1 1 0px";
-      s.height = "";
-      s.minHeight = "100px";
-    } else {
-      s.flex = "none";
-      s.height = h ? h + "px" : "";
-      s.minHeight = "";
-    }
+    s.flex = "none";
+    s.height = h ? h + "px" : "";
+    s.minHeight = "";
   }
 
   _load() {
@@ -201,21 +189,10 @@ class Board {
     }
   }
 
-  /* Other sizes for a row for now, unless you chose your own (nothing is saved). */
-  prefer(id, sizes) {
-    const node = this.nodes[id];
-    if (!node) return;
-    const own = node.sizes.some((v, i) => Math.abs(v - (node.now || node.defaults)[i]) > 1e-4);
-    if (own) return;
-    node.now = sizes || node.defaults;
-    node.sizes = node.now.slice();
-    this._applyAll(node);
-  }
-
   data() {
     const out = {};
     for (const node of Object.values(this.nodes)) {
-      const usual = node.now || node.defaults;
+      const usual = node.defaults;
       const same = node.sizes.every((v, i) => v === usual[i] ||
         (typeof v === "number" && typeof usual[i] === "number" && Math.abs(v - usual[i]) < 1e-4));
       if (!same) out[node.id] = node.sizes.map(v => typeof v === "number" ? Math.round(v * 10000) / 10000 : v);
@@ -227,7 +204,7 @@ class Board {
     for (const [node, i] of pairs) {
       for (const k of [i, i + 1]) {
         if (k >= node.children.length) continue;
-        node.sizes[k] = (node.now || node.defaults)[k];
+        node.sizes[k] = node.defaults[k];
       }
       if (node.type === "h") {   // keep the fractions summing to 1
         const total = node.sizes.reduce((a, b) => a + b, 0);
@@ -239,7 +216,7 @@ class Board {
   }
 
   resetAll() {
-    for (const node of Object.values(this.nodes)) node.sizes = (node.now || node.defaults).slice();
+    for (const node of Object.values(this.nodes)) node.sizes = node.defaults.slice();
     this._applyAll(this.root);
     this.onSave(this.key, this.data());
   }
@@ -301,22 +278,7 @@ class Board {
         this._applyChild(node, i);
         continue;
       }
-      if (this.fill) {
-        const minFill = 120;
-        if (node.fillIndex === i + 1) {           // the card below fills: only A changes
-          node.sizes[i] = Math.round(Math.max(40, Math.min(st.a + dy, st.a + st.b - minFill)));
-        } else if (node.fillIndex === i) {        // the card above fills: only B changes
-          node.sizes[i + 1] = Math.round(Math.max(40, Math.min(st.b - dy, st.a + st.b - minFill)));
-        } else {
-          const a2 = Math.max(40, Math.min(st.a + dy, st.a + st.b - 40));
-          node.sizes[i] = Math.round(a2);
-          node.sizes[i + 1] = Math.round(st.a + st.b - a2);
-        }
-        this._applyChild(node, i);
-        this._applyChild(node, i + 1);
-        continue;
-      }
-      // a page that scrolls: A grows and pushes the rest down; if A shrinks, B gets the room
+      // A grows and pushes the rest down (the page scrolls); if A shrinks, B gets the room
       node.sizes[i] = Math.max(40, Math.round(st.a + dy));
       this._applyChild(node, i);
       const realA = A.el.getBoundingClientRect().height;    // A cannot get smaller than its content

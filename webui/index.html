@@ -6,11 +6,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/png" href="icon.png">
   <link rel="stylesheet" href="app.css">
+  <script>   /* the look of the last time, before anything is drawn (main_web.py puts it into the address) */
+    const navSmall = mode => innerWidth < 760 || mode === "icons" || (mode !== "names" && innerWidth < 980);      // only the icons of the pages?
+    {
+      const look = new URLSearchParams(location.search), root = document.documentElement.dataset;
+      for (const part of ["theme", "accent"]) if (/^[a-z]+$/.test(look.get(part) || "")) root[part] = look.get(part);
+      if (root.theme === "system") root.theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      root.nav = navSmall(look.get("nav")) ? "small" : "full";
+    }
+  </script>
 </head>
 <body>
   <div id="app">
     <aside id="sidebar">
       <div class="brand">
+        <button id="nav-size" class="nav-size"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
         <div class="brand-mark"><svg viewBox="0 0 24 24"><path d="M9 7.5v11.2l2.8-2.6 1.9 4.2 1.9-.84-1.86-4.12h3.66z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path d="M9 5.1V3.1M7.3 5.8 5.9 4.4M6.6 7.5H4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></div>
         <div class="brand-text"><div class="brand-name">AutoKit</div><div class="brand-version" id="brand-version"></div></div>
       </div>

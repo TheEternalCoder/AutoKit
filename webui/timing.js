@@ -323,7 +323,7 @@ class TimingPage extends FormPage {
     exp.onclick = async () => {
       const text = await bat.call("timing_cmd", "history_text");
       if (!text) return bat.toast("The history is empty.", "info");
-      const r = await saveTextFile("Stopwatch history.txt", text);
+      const r = (await saveTextFile("Stopwatch history.txt", text)).how;
       if (r === "saved") bat.toast("The history is saved.", "ok");
       else if (r === "downloaded") bat.toast("The history is in your Downloads folder.", "ok", 5000);
     };

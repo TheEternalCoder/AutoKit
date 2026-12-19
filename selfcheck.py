@@ -1,10 +1,10 @@
-"""AutoKit_V2_App.exe --check: does the built .exe have everything it needs?
+"""AutoKit_V2.2.0_App.exe --check: does the built .exe have everything it needs?
 
 "Build App.bat" runs it right after building. It does not open the window: it checks that
 every part of the app and every library loads inside the .exe, that the page files are in
 it, that the data folder can be written, that a helper process starts and answers, and
 that Microsoft Edge is there. The result goes into a text file next to the .exe
-("AutoKit_V2_App check.txt"); the exit code is 0 when everything is fine.
+("AutoKit_V2.2.0_App check.txt"); the exit code is 0 when everything is fine.
 
 From the source files:  python main_web.py --check [--out FILE]
 """
@@ -22,16 +22,16 @@ from pathlib import Path
 MODULES = [
     "core.activity", "core.clock", "core.discord", "core.display", "core.engines.clicker", "core.engines.detector",
     "core.engines.finder", "core.engines.finder_actions", "core.engines.presser", "core.events",
-    "core.hotkeys", "core.imagelib", "core.inputs", "core.keys", "core.macro.appcmds",
+    "core.hotkeys", "core.imagelib", "core.inputs", "core.installed", "core.keys", "core.macro.appcmds",
     "core.macro.checker", "core.macro.commands", "core.macro.debug", "core.macro.examples",
     "core.macro.lexer", "core.macro.parser", "core.macro.recorder", "core.macro.reference",
     "core.macro.runtime", "core.macro.screen", "core.macro.tips", "core.macro.values",
     "core.macro.windows", "core.macrofmt", "core.paths", "core.private", "core.profiles", "core.runner",
     "core.settings", "core.sound", "core.state", "core.storage", "core.timefmt", "core.tools",
-    "core.validation", "core.vision", "core.winapi", "core.winutil", "webapp.afk", "webapp.bridge",
+    "core.validation", "core.taskdialog", "core.versions", "core.vision", "core.winapi", "core.winutil", "webapp.afk", "webapp.backup", "webapp.bridge",
     "webapp.controller", "webapp.desktop", "webapp.detectorenv", "webapp.guard", "webapp.hud",
     "webapp.instance", "webapp.keyservice", "webapp.loop", "webapp.macrolink", "webapp.macros",
-    "webapp.overlay", "webapp.server", "webapp.share", "webapp.stats", "webapp.timing",
+    "webapp.overlay", "webapp.server", "webapp.share", "webapp.sharesheet", "webapp.stats", "webapp.timing",
     "webapp.tools", "webapp.tray", "webapp.update",
 ]
 LIBRARIES = [("pynput", "pynput"), ("PIL", "pillow"), ("numpy", "numpy"), ("cv2", "opencv-python"),
@@ -154,6 +154,29 @@ def run(out: str | None = None) -> int:
         urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
         return ssl.OPENSSL_VERSION
 
+    def share_window():              # (its library is small, but it is there only for Python 3.11 and newer)
+        import threading
+        got: dict = {}
+
+        def ask():                   # (on a thread of its own: Windows wants to be asked on a fresh one)
+            try:
+                from winrt.runtime import ApartmentType, init_apartment
+                init_apartment(ApartmentType.MULTI_THREADED)
+                import winrt.windows.applicationmodel.datatransfer.interop  # noqa: F401
+                from winrt.windows.applicationmodel.datatransfer import DataTransferManager
+                from winrt.windows.storage import StorageFile  # noqa: F401
+                got["text"] = "Windows has it" if DataTransferManager.is_supported() else "not on this Windows (Copy file is there)"
+            except ImportError as exc:
+                got["missing"] = exc
+            except Exception as exc:     # noqa: BLE001  (an older Windows)
+                got["text"] = f"not on this Windows ({type(exc).__name__}), Copy file is there"
+        t = threading.Thread(target=ask, daemon=True)
+        t.start()
+        t.join(15)
+        if "missing" in got and paths.FROZEN:
+            raise got["missing"]
+        return got.get("text") or "its library is not installed: pip install -r requirements.txt (Copy file works without it)"
+
     def edge():
         from webapp import server
         exe = server.find_browser()
@@ -170,6 +193,7 @@ def run(out: str | None = None) -> int:
     item("a helper process starts and answers", helper)
     item("safe connections to the internet (https) work", https)
     if sys.platform == "win32":
+        item("Windows' Share window can open", share_window)
         item("Microsoft Edge is there (it draws the window)", edge)
 
     head = [f"AutoKit {paths.VERSION} - check of the {'.exe' if paths.FROZEN else 'source files'}",

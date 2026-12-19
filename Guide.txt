@@ -1,4 +1,4 @@
-AutoKit V2 - the guide (version V2.1.0)
+AutoKit V2 - the guide (version V2.2.0)
 =======================================
 AutoKit clicks, presses keys, finds things on the screen and runs macros for you - in
 games and in any app. Everything is in one window, and every tool also has a hotkey
@@ -11,15 +11,21 @@ There are two versions:
   AutoKit V2         this one: every tool, the macro language, the Detector ...
   AutoKit V1 basic   the basic one: AutoClicker, AutoPress, AntiKickAFK and Screen
                      Finder in small windows (its own download)
-Each one comes as an app (one .exe file: just run it) and as source code (this folder).
+Each one comes as an app (one .exe file) and as source code (this folder).
 
 
-THE APP (AutoKit_V2_App.exe)
-------------------------------
- Nothing to install: double-click it. Needs Windows 10 or 11 and Microsoft Edge (both
- come with Windows). Windows may say "Windows protected your PC" the first time,
- because the app is not signed (signing costs money every year): click "More info",
- then "Run anyway".
+THE APP (AutoKit_V2.2.0_App.exe)
+--------------------------------
+ Double-click it and click Install. After a few seconds AutoKit opens. From then on you
+ start it from the Start menu or the desktop. It needs Windows 10 or 11 and Microsoft Edge
+ (both come with Windows), and no admin rights. Windows may say "Windows protected your PC"
+ the first time, because the app is not signed (signing costs money every year): click
+ "More info", then "Run anyway".
+ * A new version: just run the new .exe. It updates AutoKit, and your data stays.
+ * Uninstall: in AutoKit's Settings > About, or in Windows' Settings > Apps. A small window
+   asks if you want to save something first (everything, or only your macros and profiles).
+   Then the app and everything it saved are deleted.
+ * AutoKit V1 basic is not installed: its .exe just runs.
 
 
 FROM THE SOURCE CODE (this folder) - install once
@@ -27,7 +33,7 @@ FROM THE SOURCE CODE (this folder) - install once
  1. Python 3.10 or newer from python.org (AutoKit is tested with 3.14). When you
     install it, tick "Add python.exe to PATH".
  2. In a terminal, in this folder:   pip install -r requirements.txt
- Build App.bat makes AutoKit_V2_App.exe from this folder (with PyInstaller), and checks it.
+ Build App.bat makes AutoKit_V2.2.0_App.exe from this folder (with PyInstaller) and checks it.
 
 
 START
@@ -37,8 +43,9 @@ START
  Run SelfTest.bat    tests AutoKit on your PC with the real mouse and keyboard (about 5
                      minutes; close games first, and do not touch the mouse or
                      keyboard). The report is saved in data/selftest_web_report.zip.
- Build App.bat       makes AutoKit_V2_App.exe (one file to share), and checks it
+ Build App.bat       makes AutoKit_V2.2.0_App.exe (one file to share), and checks it
  The first start shows a short tour. Settings > About > "Show the tour again".
+ The button at the top left shows only the icons of the tools, or their names too.
 
 
 THE TOOLS (the sidebar)
@@ -85,6 +92,10 @@ MACROS: BLOCKS OR CODE
    Keys: Delete, Ctrl+D (copy), Alt+Up / Alt+Down (move), Ctrl+Z / Ctrl+Y.
  * Several macros: the + next to the tabs makes a new one. Click the open tab once more
    for its name, its own hotkey and its Versions (the last 20 states of its code).
+ * Below the macro: the problems, the variables and the log. Click one of these words to
+   open it, click it again to close it, and drag its top edge to make it bigger.
+ * Full size: your macro gets the whole screen. The same button goes back.
+ * Save / Share: the code as a file (Name.akc), and the profiles of the Macro page.
  * Copy for AI: your code, what is wrong with it and the whole language as one text.
 
 
@@ -111,15 +122,25 @@ AFK MODE (a card on the AutoClicker and AutoPress pages)
  tells you what it did.
 
 
-PROFILES, SHARE AND IMPORT
---------------------------
- A profile keeps the settings of a tool under a name (the Profiles card on its page),
- together with the pictures, recorded sounds and keys it uses.
- * Share...   saves it as one file, like "My farm.autokit", for a friend or another PC.
-              Your Discord link and your other settings are never in it.
- * Import...  opens such a file (or drop it on the window). First you see what is in it
-              and what it can do. Nothing in it starts by itself. Only import files from
-              people you trust, and read a macro before you start it.
+PROFILES, FILES AND SHARING
+---------------------------
+ A profile keeps the settings of a tool under a name (the Profiles card on its page; on the
+ Macro page: Save / Share), together with the pictures, recorded sounds and keys it uses.
+ * Save         keeps it here in AutoKit.
+ * Save as...   saves it as a file where you want.
+ * Share...     opens Windows' Share window: choose an app (WhatsApp, mail ...) and a person.
+                Windows and your apps decide which apps are there.
+ * Copy file    copies the file. Press Ctrl+V in a chat (Discord, WhatsApp, a mail ...).
+ * Import...    opens a file. You can also drop it on the window, or double-click it in its
+                folder (when AutoKit is installed). First you see what is in it and what it
+                can do. Nothing in it starts by itself. Only open files from people you
+                trust, and read a macro before you start it.
+ Your Discord link and your other settings are never in a file.
+ The ending of a file says what it is:
+   .aka  AutoClicker      .akp  AutoPress      .akf  Screen Finder      .akd  Detector
+   .akm  Macro (the code with Once / Times / Loop)
+   .akc  only the code of a macro: a plain text, Notepad can open it too
+   .autokit  a profile from AutoKit V2.1
 
 
 DISCORD (the Detector's "Send a Discord message")
@@ -139,8 +160,9 @@ SETTINGS
  Configure keys   rename keys, add keys the app does not know, game mode per key,
               keys and combos that AutoKit must never press
  Games where AutoKit stays off   while one of them is in front, no tool runs
- About        the version, your data folder, and "Tell me when a new version is out" (it
-              asks GitHub once a day; it sends nothing about you and downloads nothing)
+ About        the version, your data folder, "Tell me when a new version is out" (it asks
+              GitHub once a day; it sends nothing about you and downloads nothing), and
+              "Uninstall AutoKit..."
 
 
 YOUR DATA
@@ -148,9 +170,10 @@ YOUR DATA
  Everything you make is kept in one folder: settings, macros and profiles, pictures,
  recorded sounds, stats, the stopwatch history, logs. Settings > About shows where, and
  its "Open the data folder" button opens it.
-   The app (.exe):       AppData\Roaming\AutoKit   (type %APPDATA%\AutoKit in Explorer)
+   The app:              AppData\Roaming\AutoKit   (type %APPDATA%\AutoKit in Explorer)
    The source code:      the "data" folder in this folder
- * To update the app: just use the new .exe - your data stays where it is.
+ The app itself is in AppData\Local\Programs\AutoKit.
+ * To update the app: run the new .exe - your data stays where it is.
  * To update the source code: extract the new version, then copy your old "data" folder
    into it.
  * To start fresh: delete that folder.
@@ -186,6 +209,7 @@ FOLDERS
             Timing, the tray, the local connection to the page
  webui/     the window itself: HTML, CSS and JavaScript, and the icon
  screenshots/  the pictures on the project page (README.md)
+ setup_app.py  installs and uninstalls the app (it is in AutoKit_V2.2.0_App.exe)
  selfcheck.py  the check of the .exe ("Build App.bat" runs it)
  The history of version 2, stage by stage: CHANGES.txt
 

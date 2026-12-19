@@ -3,6 +3,42 @@ AutoKit - the history of version 2
 Version 2 was built stage by stage, each one tested on a real Windows PC with the
 self-test. This is what each stage added (newest first). The guide is in Guide.txt.
 
+V2.2.0 - A REAL APP OF YOUR PC, AND MUCH MORE ROOM FOR YOUR MACRO
+NEW
+ * AUTOKIT IS INSTALLED NOW: double-click AutoKit_V2.2.0_App.exe once, and AutoKit gets its
+   own place on your PC (no admin rights). The old .exe had to unpack 200 MB at every start.
+   Now it does that only one time: AutoKit opens in half a second, and not in 3 seconds
+   (measured on a real PC). There is a shortcut in the Start menu (and on the desktop if
+   you want), and the download is smaller: 60 MB instead of 80. Your settings, macros and
+   profiles stay as they are.
+ * UNINSTALL: Settings > About > "Uninstall AutoKit...", or Windows' own Settings > Apps. A
+   small window asks if you are sure and what you want to save first: everything, only
+   your macros and profiles, or nothing. Then AutoKit deletes all of its files.
+ * ONLY THE ICONS: the button at the top left shows only the icons of the tools, or their
+   names too. AutoKit remembers it.
+ * MUCH MORE ROOM FOR YOUR MACRO: the code (or the blocks) now has more than twice as much
+   room as before. The problems, the variables and the log open below it when you click
+   them, and you can drag them bigger. "Full size" gives your macro the whole screen.
+ * SAVE AS... opens Windows' own window that asks where to save, and SHARE... opens Windows'
+   own Share window, with apps like WhatsApp and mail (Windows and your apps decide which
+   ones are there). COPY FILE copies the file: press Ctrl+V in any chat, Discord too.
+ * NEW FILE NAMES: the ending of a profile says which page it belongs to: .aka AutoClicker,
+   .akp AutoPress, .akf Screen Finder, .akd Detector, .akm Macro. The code of a macro is
+   .akc: that is a plain text, so Notepad can open it too. The .autokit files of V2.1 still
+   open.
+ * DOUBLE-CLICK A FILE like these in its folder: AutoKit opens, shows what is in it and asks
+   what to do. Nothing in it starts by itself.
+ * THE DOWNLOADS HAVE THE VERSION IN THEIR NAME: AutoKit_V2.2.0_App.exe and
+   AutoKit_V2.2.0_Source.zip.
+
+FIXED
+ * With Python (not the .exe): a right-click in a text box has a menu again (Cut, Copy,
+   Paste, Select all), and closing the window writes no error into the log any more.
+ * AutoKit ends faster when you close its window.
+ * Many macros: their tabs get smaller, and the tab of the open macro is always in view.
+ * A message to the page could get lost when the page was loaded again in the same moment.
+
+
 V2.1.0 - 52 FIXES AND 12 NEW THINGS
 NEW
  * MACRO BLOCKS: build a macro by dragging blocks, like in Scratch (Macro page: Code |

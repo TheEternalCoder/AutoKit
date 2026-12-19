@@ -134,6 +134,52 @@ function switchRow(text, value, onChange) {
   return row;
 }
 
+/* A button that stays pressed: on or off. */
+function toggleButton(text, onChange, title = "") {
+  const b = el(`<button class="btn toggle" aria-pressed="false">${esc(text)}</button>`);
+  b.title = title;
+  b.get = () => b.classList.contains("on");
+  b.set = v => { b.classList.toggle("on", !!v); b.setAttribute("aria-pressed", !!v); };
+  b.onclick = () => { b.set(!b.get()); onChange(b.get()); };
+  return b;
+}
+
+/* A small window under a button, with any content. It stays in the page while it is closed
+   (what is in it keeps its values). */
+class Popover {
+  constructor(button, title, content) {
+    this.button = button;
+    this.el = el('<div class="insert-menu popover" data-nosave="1" hidden></div>');
+    if (title) this.el.append(el(`<div class="im-group" style="padding-top:2px">${esc(title)}</div>`));
+    this.el.append(...content);
+    button.setAttribute("aria-haspopup", "true");
+    button.onclick = () => (this.el.hidden ? this.open() : this.close());
+    document.addEventListener("pointerdown", e => {
+      if (!this.el.hidden && !this.el.contains(e.target) && !button.contains(e.target) && !e.target.closest(".dialog-back, .pop-menu")) this.close();
+    }, true);
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || this.el.hidden || document.querySelector(".dialog-back, .pop-menu")) return;
+      e.stopPropagation();
+      this.close();
+      if (this.el.contains(document.activeElement) || document.activeElement === document.body) button.focus();
+    }, true);
+    window.addEventListener("resize", () => this.close());
+    document.body.append(this.el);
+  }
+  open() {
+    this.el.hidden = false;
+    const r = this.button.getBoundingClientRect(), w = this.el.offsetWidth;
+    this.el.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px";
+    this.el.style.top = r.bottom + 6 + "px";
+    this.el.style.maxHeight = Math.max(160, innerHeight - r.bottom - 20) + "px";
+    this.button.classList.add("open");
+  }
+  close() {
+    this.el.hidden = true;
+    this.button.classList.remove("open");
+  }
+}
+
 /* A label above a control (or a row of controls). */
 function field(label, ...controls) {
   const f = el(`<div class="field">${label ? `<div class="label">${esc(label)}</div>` : ""}<div class="row"></div></div>`);

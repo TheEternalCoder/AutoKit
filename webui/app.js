@@ -97,6 +97,9 @@ const bat = {
     for (const t of this.data.tools) this.tools[t.id] = t;
     this.applyTheme(this.data.theme);
     this.applyAccent(this.data.accent);
+    this.applyNav();
+    window.addEventListener("resize", () => this.applyNav());
+    document.getElementById("nav-size").onclick = () => this.toggleNav();
     document.getElementById("brand-version").textContent = this.data.version.replace(/^2\.0 dev /, "v2 ").replace(/^(\d+\.\d+\.\d+)$/, "v$1");
     document.getElementById("hint").textContent = `${this.data.emergency} stops everything`;
     this.buildNav();
@@ -143,6 +146,8 @@ const bat = {
       if (this.pages.home && this.current === "home") this.pages.home.live("timing");
       return;
     }
+    if (m.t === "share") return share.event(m);       // Windows' Share window
+    if (m.t === "open_file") return share.opened(m);  // a file was double-clicked
     if (m.t === "update") {              // is there a newer AutoKit?
       this.data.update = m.state;
       if (this.pages.home) this.pages.home.renderNews();
@@ -298,6 +303,26 @@ const bat = {
     document.documentElement.dataset.accent = name || "turquoise";
   },
 
+  /* The list of the pages: icons and names, or only the icons. The button at the top left chooses.
+     Without a choice ("") a narrow window shows only the icons; in a very narrow one there is
+     never room for the names. */
+  applyNav() {
+    const tight = innerWidth < 760;
+    this.navSmall = navSmall(this.data.sidebar);
+    document.documentElement.dataset.nav = this.navSmall ? "small" : "full";
+    const b = document.getElementById("nav-size");
+    b.title = this.navSmall ? (tight ? "Make the window wider to see the names of the pages" : "Show the names of the pages") : "Show only the icons";
+    b.setAttribute("aria-label", b.title);
+    b.setAttribute("aria-expanded", !this.navSmall);
+  },
+
+  toggleNav() {
+    if (innerWidth < 760) return this.toast("The window is too narrow for the names of the pages. Make it wider.", "info", 4000);
+    this.data.sidebar = !this.navSmall ? "icons" : (innerWidth < 980 ? "names" : "");
+    this.applyNav();
+    this.call("set_setting", "ui.sidebar", this.data.sidebar);
+  },
+
   saveCards(key, data) {
     this.data.cards[key] = data;
     this.call("set_setting", "cards." + key, data);
@@ -427,6 +452,33 @@ document.addEventListener("keydown", e => {
 }, true);
 document.addEventListener("wheel", e => { if (e.ctrlKey) e.preventDefault(); }, {passive: false});
 document.addEventListener("contextmenu", e => { if (!e.target.closest("textarea, input")) e.preventDefault(); });
+/* A right click in a text box. Edge's own window has its menu there; the window of pywebview has none, so this is one. */
+document.addEventListener("contextmenu", e => {
+  const box = e.target.closest("textarea, input");
+  if (!box || bat.http || bat.preview || !window.pywebview || ["checkbox", "radio", "range", "color", "file"].includes(box.type)) return;
+  e.preventDefault();
+  box.focus({preventScroll: true});
+  const some = box.selectionStart !== box.selectionEnd, text = () => box.value.slice(box.selectionStart, box.selectionEnd);
+  const at = document.createElement("span");                // (the menu opens where the mouse is)
+  at.style.cssText = `position:fixed;left:${e.clientX}px;top:${e.clientY}px;width:0;height:0`;
+  document.body.append(at);
+  const items = [...(some && !box.readOnly ? [{label: "Cut", value: "cut"}] : []), ...(some ? [{label: "Copy", value: "copy"}] : []),
+                 ...(box.readOnly ? [] : [{label: "Paste", value: "paste"}]), {label: "Select all", value: "all"}];
+  popMenu(at, items, async v => {
+    box.focus({preventScroll: true});
+    if (v === "all") return box.select();
+    if (v === "paste") {
+      const r = await bat.call("clipboard_text");
+      if (!r.ok) return bat.toast(r.message, "error");
+      if (r.text) document.execCommand("insertText", false, box.tagName === "INPUT" ? r.text.replace(/[\r\n]+/g, " ") : r.text.replace(/\r\n?/g, "\n"));
+      return;
+    }
+    const r = await bat.call("copy_text", text(), true);
+    if (!r.ok) return bat.toast(r.message, "error");
+    if (v === "cut") document.execCommand("delete");
+  }).classList.add("text-menu");
+  at.remove();
+}, true);
 document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => e.preventDefault());
 
@@ -479,16 +531,18 @@ class ProfileCard {
     this.el = card("Profiles");
     this.el.dataset.minw = 260;
     this.select = el('<select class="input" style="width:100%;max-width:280px"></select>');
-    const buttons = el('<div class="row" style="margin-top:10px"><button class="btn save">Save</button><button class="btn saveas">Save as...</button>' +
+    const buttons = el('<div class="row" style="margin-top:10px"><button class="btn save" title="Saves the settings as a profile here in AutoKit">Save</button><button class="btn saveas" title="Saves them as a file where you want (and as a profile here)">Save as...</button>' +
       '<button class="btn again" title="Load the chosen profile again (undo what you changed since)">Load again</button><button class="btn del">Delete</button></div>');
-    const files = el('<div class="row profile-files"><button class="btn btn-sm out" title="Save these settings as one file, with their pictures and sounds, for a friend or another PC">Share...</button>' +
-      '<button class="btn btn-sm in" title="Open a file that somebody shared (Name.autokit). You can also drop it on this window.">Import...</button></div>');
-    files.querySelector(".out").onclick = () => this.share();
+    const files = el('<div class="row profile-files"><button class="btn btn-sm out" title="Send these settings as one file, with their pictures and sounds, with an app of this PC (WhatsApp, mail ...): Windows\' Share window opens">Share...</button>' +
+      '<button class="btn btn-sm copyfile" title="Copies these settings as one file. Press Ctrl+V in a chat (Discord, WhatsApp, a mail ...) to send it.">Copy file</button>' +
+      '<button class="btn btn-sm in" title="Open a file that somebody shared. You can also drop it on this window, or double-click it in its folder.">Import...</button></div>');
+    files.querySelector(".out").onclick = () => this.send("out");
+    files.querySelector(".copyfile").onclick = () => this.send("copyFile");
     files.querySelector(".in").onclick = () => share.choose();
     this.el.append(this.select, buttons, files);
     this.select.addEventListener("change", () => this.load());
-    buttons.querySelector(".save").onclick = () => this.save(false);
-    buttons.querySelector(".saveas").onclick = () => this.save(true);
+    buttons.querySelector(".save").onclick = () => this.save();
+    buttons.querySelector(".saveas").onclick = () => this.saveAs();
     this.againBtn = buttons.querySelector(".again");
     this.againBtn.onclick = () => this.load();
     buttons.querySelector(".del").onclick = () => this.remove();
@@ -507,12 +561,12 @@ class ProfileCard {
     const data = await bat.call("profile_load", this.toolId, name);
     if (data) { this.apply(data); bat.toast(`Loaded profile "${name}".`, "ok"); }
   }
-  async save(asNew) {
+  async save() {
     let name = this.select.value;
-    if (asNew || !name) {
-      name = await dialog("Save the settings as a profile", {input: name || "", okText: "Save"});
+    if (!name) {
+      name = await dialog("Save the settings as a profile", {input: this.nameNow ? this.nameNow() : "", okText: "Save"});
       if (!name) return;
-      const same = (this.names || []).find(n => n.toLowerCase() === name.toLowerCase());     // (Windows: one file for both)
+      const same = this.listed(name);
       if (same && !await dialog(`There is already a profile "${same}". Replace it?`, {okText: "Replace", danger: true})) return;
       if (same) name = same;
     }
@@ -521,10 +575,21 @@ class ProfileCard {
     await this.refresh(r.name);
     bat.toast(`Saved profile "${r.name}".`, "ok");
   }
-  async share() {
-    const name = this.select.value || await dialog("A name for the file", {input: this.nameNow ? this.nameNow() : "", okText: "Next"});
-    if (name) await share.out(this.toolId, name, this.collect());
+  listed(name) { return (this.names || []).find(n => n.toLowerCase() === name.toLowerCase()); }      // (Windows: one file for both)
+  get name() { return this.select.value || (this.nameNow ? this.nameNow() : "") || `My ${bat.tools[this.toolId].name}`; }
+
+  /* Save as: a file where you want. The same settings are in the list here then, too. */
+  async saveAs() {
+    const data = this.collect(), r = await share.saveAs(this.toolId, this.name, data);
+    if (!r) return;
+    const same = this.listed(r.name);
+    let here = null;
+    if (!same || same === this.select.value || await dialog(`Saved ${r.file}. There is also a profile "${same}" here in AutoKit. Replace it with these settings?`, {okText: "Replace", danger: true}))
+      here = await bat.call("profile_save", this.toolId, same || r.name, data);
+    if (here && here.ok) await this.refresh(here.name);
+    bat.toast(`Saved ${r.file} ${r.where}` + (here && here.ok ? ", and as a profile here." : "."), "ok", 6000);
   }
+  async send(how) { await share[how](this.toolId, this.name, this.collect()); }
   async remove() {
     const name = this.select.value;
     if (!name) return bat.toast("Choose a profile first.", "info");
@@ -600,7 +665,7 @@ class Tour {
   constructor() {
     this.steps = [
       {title: "Welcome to AutoKit", text: "It clicks, presses keys, watches the screen and runs macros for you. A short tour: 8 steps. (Esc or Skip ends it.)"},
-      {sel: "#nav-tools", title: "Your tools", text: "Each tool has its own page. Start one with its big button, or with its hotkey from any window, games too."},
+      {sel: "#nav-tools", title: "Your tools", text: "Each tool has its own page. Start one with its big button, or with its hotkey from any window, games too. The small button above them shows only the icons, or the names too."},
       {sel: '.nav-item[data-page="home"]', title: "Home", text: "Everything at a glance: what runs, a switch for every tool, your stats and the last runs."},
       {sel: '.nav-item[data-page="macro"]', title: "Macro", text: "Drag blocks, or write simple code. Or record the steps ({record}), or start from a ready example (the Examples button)."},
       {sel: '.nav-item[data-page="detector"]', title: "Detector", text: "When something happens - a picture, a sound, a window, a key, a time - it does what you choose."},
@@ -916,7 +981,9 @@ class SettingsPage {
     dataBtn.onclick = () => bat.call("open_place", "data");
     const askBtn = el('<button class="btn ask-new">Is there a new version?</button>');
     askBtn.onclick = () => bat.call("update_ask");
-    aboutRow.append(tourBtn, dataBtn, askBtn);
+    const goneBtn = el('<button class="btn uninstall" title="Opens a small window. It asks if you want to save something first.">Uninstall AutoKit...</button>');
+    goneBtn.onclick = () => this.uninstall().catch(reportError);
+    aboutRow.append(tourBtn, dataBtn, askBtn, goneBtn);
     const news = switchRow("Tell me when a new version is out (AutoKit asks GitHub once a day; it sends nothing about you and downloads nothing)",
       (bat.data.update || {}).on !== false, async on => { bat.data.update = await bat.call("update_set", on); if (bat.pages.home) bat.pages.home.renderNews(); });
     news.classList.add("news-row");
@@ -924,6 +991,19 @@ class SettingsPage {
     this.games = new GamesCard();
     this.board = new Board("settings", {v: [{h: [look, {v: [cards, screensCard, this.games.el]}]}, this.hotkeys.el, this.keys.el, about]}, {saved: bat.data.cards.settings, onSave: (k, d) => bat.saveCards(k, d)});
     body.appendChild(this.board.el);
+  }
+
+  /* The uninstall window is a program of its own (it can delete AutoKit, AutoKit cannot delete itself). */
+  async uninstall() {
+    await Promise.all(Object.values(bat.pages).filter(p => p.saveNow).map(p => p.saveNow(false)));
+    const r = await bat.call("uninstall");
+    if (r.ok) return bat.toast("The uninstall window opens...", "info", 5000);
+    if (r.message) return bat.toast(r.message, "error", 7000);
+    const go = await factsDialog("Uninstall AutoKit", [
+      {head: "This AutoKit is not installed", lines: ["It runs from its source files (with Python), so Windows does not know it as an app."]},
+      {head: "How to remove it", lines: ["Close AutoKit and delete its folder: " + r.folder, r.data.startsWith(r.folder) ? "Your settings and profiles are in that folder too (data)." : "Your settings and profiles are in: " + r.data]}],
+      [{label: "Open the data folder", value: "data"}, {label: "OK", value: null, primary: true}]);
+    if (go) bat.call("open_place", "data");
   }
 
   show() { bat.call("keys_watch", true).catch(() => {}); }

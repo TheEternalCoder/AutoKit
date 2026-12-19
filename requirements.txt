@@ -6,6 +6,9 @@ numpy
 mss
 # the Detector: the microphone and recorded sounds (about 1 MB)
 soundcard
+# Windows' own Share window (about 1 MB; without it, "Copy file" and "Save as" still work)
+winrt-Windows.ApplicationModel.DataTransfer.Interop; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Storage; sys_platform == "win32" and python_version >= "3.11"
 
 # optional: pywebview draws the window itself (it needs pythonnet, which does not work on
 # every Python version). Without it, AutoKit opens in Microsoft Edge's app mode (the same look).

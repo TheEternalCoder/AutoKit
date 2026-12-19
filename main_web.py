@@ -4,6 +4,7 @@ Start it with:  "Run AutoKit.bat" or a double-click on AutoKit.pyw (no terminal 
 or:  python main_web.py
 """
 import os
+import re
 import sys
 import threading
 import time
@@ -113,48 +114,86 @@ def choose_mode(log) -> str:
     return "webview"
 
 
-def run_edge(ctl, pusher, log, one) -> int:
+def look_of(settings) -> str:
+    """The colors and the sidebar of the last time, for the address of the page: it has them
+    before it draws anything (without a flash of other colors)."""
+    parts = {"theme": settings.get("appearance.theme"), "accent": settings.get("appearance.accent"), "nav": settings.get("ui.sidebar")}
+    return "".join(f"&{name}={value}" for name, value in parts.items() if isinstance(value, str) and re.fullmatch("[a-z]{1,20}", value))
+
+
+def run_edge(pusher, log, one, open_file="") -> int:
     """The window in Microsoft Edge's app mode, talking to Python over a private local
-    connection (webapp/server.py)."""
-    from core import paths
-    from webapp.bridge import Api
+    connection (webapp/server.py). Edge needs a moment until its window is there: the rest of
+    AutoKit is loaded meanwhile, and the page waits for it."""
+    from types import SimpleNamespace
+
+    from core import paths, winutil
+    from core.settings import Settings
+    from webapp import desktop
     from webapp.server import LocalServer, open_app_window
     gone = threading.Event()
-    from core import winutil
-    server = LocalServer(Api(ctl), pusher, on_gone=gone.set)
+    settings = Settings()
+    server = LocalServer(None, pusher, on_gone=gone.set)
     server.start()
-    place = WindowPlace(ctl, "window_edge")
+    place = WindowPlace(SimpleNamespace(settings=settings), "window_edge")
     others = winutil.autokit_windows()          # (an AutoKit with other data, or an older version)
     try:
-        open_app_window(server.url, paths.sub_dir("edge"), place.edge_args())
+        open_app_window(server.url + look_of(settings), paths.sub_dir("edge"), place.edge_args())
     except Exception as exc:
         log.exception("Edge could not start")
         show_error("The window could not open",
                    f"{exc}\n\nIs Microsoft Edge installed? It comes with Windows 10 and 11.")
         return 1
+    try:
+        from webapp.bridge import Api
+        from webapp.controller import AppController
+        ctl = AppController(pusher, T0, settings=settings)
+        ctl.start()
+    except Exception:
+        desktop.close(find_own_window(any_process=True, but=others))       # (an empty window helps nobody)
+        raise
+    place.ctl = ctl
+    ctl.open_later(open_file)
+    server.api = Api(ctl)
+    log.info("AutoKit itself is ready after %.0f ms", (time.perf_counter() - T0) * 1000)
     if not server.first_client.wait(30):
         show_error("The window did not open", "Edge did not open the page within 30 seconds.\n\n"
                    "Try again; if it keeps happening, details are in data/logs/app.log")
         return 1
+
+    def found(hwnd):
+        ctl.inputs.set_own_window(hwnd)         # (to never click on it)
+        ctl.set_window(hwnd)
+        one.window_is(hwnd)
+        place.put(hwnd)
+        show_as_autokit(hwnd, log)
     hwnd = None
-    for _ in range(40):  # find our window (to never click on it)
+    for _ in range(80):
         hwnd = find_own_window(any_process=True, but=others)
         if hwnd:
-            ctl.inputs.set_own_window(hwnd)
-            ctl.set_window(hwnd)
-            one.window_is(hwnd)
-            place.put(hwnd)
-            show_as_autokit(hwnd, log)
+            found(hwnd)
             break
-        time.sleep(0.1)
+        time.sleep(0.05)
     ctl.loop.call(ctl.start_hotkeys)
     ctl.loop.call(ctl.updates.start)         # (a few seconds later: is there a newer AutoKit?)
     log.info("Edge app window shown after %.0f ms", (time.perf_counter() - T0) * 1000)
     if others:
         ctl.toast("Another AutoKit is open too. Both react to the same hotkeys: close one of them.", "warn", 12000)
     try:
-        while not gone.wait(0.5):
-            place.follow()
+        beat = 0
+        while not gone.wait(0.25):
+            if hwnd and not desktop.exists(hwnd):
+                if not server.connected:
+                    log.info("The window was closed")
+                    time.sleep(0.3)              # (what the page saved in its last moment is still on its way)
+                    break
+                hwnd = find_own_window(any_process=True, but=others)       # the page moved into another window
+                if hwnd:
+                    found(hwnd)
+            beat += 1
+            if beat % 2 == 0:
+                place.follow()
+                ctl.look_for_file()
     except KeyboardInterrupt:
         pass
     place.save()
@@ -242,20 +281,6 @@ class WindowPlace:
 def browser_part(window):
     """The part of pywebview's window that shows the page."""
     return next(c for c in window.native.Controls if c.GetType().Name == "WebView2")
-
-
-def text_menus(window, log) -> None:
-    """A right click in a text box has its menu (Cut, Copy, Paste), like everywhere in Windows.
-    (pywebview switches it off. Outside of text boxes the page itself keeps it off.)"""
-    try:
-        from System import Action
-        part = browser_part(window)
-
-        def on():
-            part.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
-        window.native.Invoke(Action(on))
-    except Exception:
-        log.debug("No menu in text boxes", exc_info=True)
 
 
 class PageWaker:
@@ -353,9 +378,11 @@ class PageWaker:
         form.Invoke(Action(off_and_on))
 
 
-def main() -> int:
+def main(open_file: str = "") -> int:
+    """open_file: a file that was double-clicked (Name.aka, Name.akc ...)."""
+    from core import paths
     missing = []
-    for module, pip_name in REQUIRED:
+    for module, pip_name in REQUIRED if not paths.FROZEN else ():
         try:
             __import__(module)
         except ImportError:
@@ -373,19 +400,18 @@ def main() -> int:
     display.enable_dpi_awareness()
 
     from webapp.instance import only_one
-    one = only_one(ask_yes_no)
+    one = only_one(ask_yes_no, open_file)
     if one is None:
         return 0                      # it is open already: its window is in front now
 
     from webapp.bridge import Api, Pusher
-    from webapp.controller import AppController
-
-    mode = choose_mode(log)
     pusher = Pusher()
+    if choose_mode(log) == "edge":
+        return run_edge(pusher, log, one, open_file)
+    from webapp.controller import AppController
     ctl = AppController(pusher, T0)
     ctl.start()
-    if mode == "edge":
-        return run_edge(ctl, pusher, log, one)
+    ctl.open_later(open_file)
     import webview
     place = WindowPlace(ctl, "window_web")
     closing = {"ready": False, "asked": False}
@@ -401,10 +427,11 @@ def main() -> int:
         if not closing["ready"]:
             closing["ready"] = True
             pusher.disconnect()                  # (nothing is sent to a window that is gone)
-            threading.Thread(target=window.destroy, daemon=True).start()
+            later = threading.Timer(0.1, window.destroy)       # (first the page gets its answer)
+            later.daemon = True
+            later.start()
 
     api = WindowApi(ctl)
-    from core import paths
     index = str(paths.RES_DIR / "webui" / "index.html")
     w, h, x, y = place.scaled()
     window = webview.create_window(
@@ -418,7 +445,6 @@ def main() -> int:
 
     def on_loaded():
         pusher.connect(send)
-        text_menus(window, log)
 
     def on_shown():
         hwnd = find_own_window()
@@ -440,6 +466,7 @@ def main() -> int:
         was_front = True
         while not gone.wait(0.5):
             place.follow()
+            ctl.look_for_file()
             front = desktop.in_front(hwnd)
             if front and not was_front:
                 waker.back()
@@ -496,11 +523,11 @@ def main() -> int:
     return 0
 
 
-def run() -> int:
+def run(open_file: str = "") -> int:
     """main(), but an unexpected error is shown in a message box: with pythonw (no terminal)
     it would otherwise vanish without a word."""
     try:
-        return main()
+        return main(open_file)
     except SystemExit:
         raise
     except BaseException as exc:      # noqa: BLE001
@@ -553,6 +580,9 @@ def run_child(argv: list) -> int:
     elif module == "webapp.hud":
         from webapp import hud
         hud.main()
+    elif module == "webapp.sharesheet" and len(args) >= 2:
+        from webapp import sharesheet
+        sharesheet.main(args[0], args[1], int(args[2]) if args[2:] and args[2].isdigit() else 0)
     else:
         return 2
     return 0
@@ -562,11 +592,15 @@ def entry(argv: list) -> int:
     """The start of the app (main_web.py, AutoKit.pyw and the .exe all come here)."""
     if argv[:1] == ["--child"]:
         return run_child(argv[1:])
+    if argv[:1] == ["--export"] and len(argv) >= 2:
+        setup_logging()
+        from webapp import backup
+        return backup.main(argv[1], argv[2:3] != ["files"])
     if argv[:1] == ["--check"]:
         import selfcheck
         out = argv[argv.index("--out") + 1] if "--out" in argv[:-1] else None
         return selfcheck.run(out)
-    return run()
+    return run(argv[0] if len(argv) == 1 and not argv[0].startswith("-") else "")       # (a double-click on Name.aka)
 
 
 if __name__ == "__main__":

@@ -33,9 +33,21 @@ const macroTabs = {
     const run = bat.tools.macro.running && this.runId === m.id;
     const items = [{label: run ? "Stop" : "Start", value: "run", hint: m.key || ""},
       {label: "Rename...", value: "rename"}, {label: "Hotkey...", value: "key", hint: m.key ? `${m.key} starts and stops it from any window` : "a key that starts and stops this macro from any window"},
-      {label: "Versions...", value: "versions", hint: "the last 20 states of its code"}, {label: "Duplicate", value: "copy"}, {label: "Delete...", value: "delete"}];
+      {label: "Versions...", value: "versions", hint: "the last 20 states of its code"}, {label: "Duplicate", value: "copy"},
+      {label: "Save as...", value: "save", hint: "its code as a file (.akc), where you want"}, {label: "Share...", value: "share", hint: "its code as a file, with the pictures it uses"},
+      {label: "Delete...", value: "delete"}];
     popMenu(button, items, v => ({run: () => this.runMacro(m, run), rename: () => this.renameMacro(m), key: () => this.macroKey(m),
-      versions: () => this.showVersions(m), copy: () => this.take(bat.call("macro_duplicate", m.id)), delete: () => this.deleteMacro(m)})[v]());
+      versions: () => this.showVersions(m), copy: () => this.take(bat.call("macro_duplicate", m.id)),
+      save: () => this.codeFile(m, "save"), share: () => this.codeFile(m, "share"), delete: () => this.deleteMacro(m)})[v]());
+  },
+
+  /* The code of a macro as a file: save it where you want, share it, or copy it for a chat. */
+  async codeFile(m, how) {
+    const code = m.id === this.macros.current ? this.editor.value : await bat.call("macro_code", m.id);
+    if (how === "share") return share.out("macro", m.name, {code}, true);
+    if (how === "file") return share.copyFile("macro", m.name, {code}, true);
+    const r = await share.saveAs("macro", m.name, {code}, true);
+    if (r) bat.toast(`Saved ${r.file} ${r.where}.`, "ok", 6000);
   },
 
   async runMacro(m, stop) {

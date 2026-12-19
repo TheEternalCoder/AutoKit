@@ -262,6 +262,20 @@ def _front_program() -> str:
     return winutil.program_of(u.GetForegroundWindow()) or "nothing"
 
 
+def _front_kind() -> str:
+    """The window in front: its program, its kind, and if it can be seen. (Not its title: that can be a name.)"""
+    import ctypes
+    u, name, cloaked = ctypes.WinDLL("user32"), ctypes.create_unicode_buffer(120), ctypes.c_int(0)
+    u.GetForegroundWindow.restype = ctypes.c_void_p
+    hwnd = u.GetForegroundWindow()
+    if not hwnd:
+        return "nothing"
+    u.GetClassNameW(ctypes_ptr(hwnd), name, 120)
+    ctypes.WinDLL("dwmapi").DwmGetWindowAttribute(ctypes_ptr(hwnd), 14, ctypes.byref(cloaked), 4)
+    seen = u.IsWindowVisible(ctypes_ptr(hwnd)) and not cloaked.value
+    return f"{_front_program()} ({name.value}, {'can be seen' if seen else 'hidden'}, no. {hwnd & 0xFFFFFFFF})"
+
+
 def focus_on(target, ms, button) -> None:
     """A real click into the blue window: the keys go there now."""
     spot = target.point(0.5, 0.75)
@@ -383,7 +397,6 @@ def main() -> int:
 
     def on_loaded():
         pusher.connect(send)
-        main_web.text_menus(window, log)
         loaded.set()
     window.events.loaded += on_loaded
     place = main_web.WindowPlace(ctl, "window_web")
@@ -592,7 +605,7 @@ def _tests(window, ctl, loaded):
     # -- run a macro (only logs and waits: it does not click anything)
     js(window, "bat.pages.macro.apply({code: 'repeat 3:\\n    Log(\"hello\")\\n    Wait(250)\\nend', repeat: 'Once'}, false)")
     time.sleep(0.5)
-    p = screen_point(window, '[data-page="macro"] .runbar button')
+    p = screen_point(window, '[data-page="macro"] .runbar .btn-big')
     ms.position = p
     time.sleep(0.15)
     ms.click(mouse.Button.left)
@@ -617,24 +630,32 @@ def _tests(window, ctl, loaded):
     ok2 = wait_js(window, "!bat.tools.macro.running", 3)
     check("F4 starts the macro, Esc stops it", ok1 and ok2, f"started {ok1}, stopped {ok2}")
 
-    # -- dragging the gap between cards (real mouse)
-    side = lambda: js(window, "Math.round(document.querySelector('[data-page=\"macro\"] .split.v').getBoundingClientRect().width)")
-    dpr = js(window, "devicePixelRatio")
-    w0 = side()
-    gx, gy = screen_point(window, '[data-page="macro"] .split.h > .gutter.gx')
-    ms.position = (gx, gy)
-    time.sleep(0.2)
-    ms.press(mouse.Button.left)
-    for i in range(1, 21):      # (60 px: the Code card stops at its smallest width a little after that)
-        ms.position = (gx - round(3 * i * dpr), gy)
-        time.sleep(0.016)
-    time.sleep(0.1)
-    ms.release(mouse.Button.left)
-    time.sleep(0.3)
-    w1 = side()
-    check("dragging the gap 60 px makes the side cards 60 px wider", abs(w1 - w0 - 60) <= 3, f"{w0} -> {w1}")
+    # -- dragging with the real mouse: the panel below the code, and the gap between two cards
+    def drag_by(selector, dx, dy, fx=0.5, fy=0.5):
+        dpr = js(window, "devicePixelRatio")
+        gx, gy = screen_point(window, selector, fx, fy)
+        ms.position = (gx, gy)
+        time.sleep(0.2)
+        ms.press(mouse.Button.left)
+        for i in range(1, 21):
+            ms.position = (gx + round(dx * i / 20 * dpr), gy + round(dy * i / 20 * dpr))
+            time.sleep(0.016)
+        time.sleep(0.1)
+        ms.release(mouse.Button.left)
+        time.sleep(0.3)
+    high = lambda: js(window, "bat.pages.macro.out.offsetHeight")        # noqa: E731
+    h0 = high()
+    drag_by(".macro-out .out-grip", 0, -60)
+    check("dragging the top of the Log 60 px up makes it 60 px higher", abs(high() - h0 - 60) <= 3, f"{h0} -> {high()}")
     shot("macro_dragged")
-    js(window, "bat.pages.macro.board.resetAll()")
+    js(window, "bat.pages.macro.out.style.height = ''; bat.pages.macro.showTab('', true); bat.show('autoclicker')")
+    time.sleep(0.4)
+    side = lambda: js(window, "Math.round(document.querySelector('[data-page=\"autoclicker\"] .split.h > .card:last-of-type').getBoundingClientRect().width)")     # noqa: E731
+    w0 = side()
+    drag_by('[data-page="autoclicker"] .split.h > .gutter.gx', -60, 0)
+    check("dragging the gap between two cards 60 px makes the right one 60 px wider", abs(side() - w0 - 60) <= 3, f"{w0} -> {side()}")
+    js(window, "bat.pages.autoclicker.board.resetAll(); bat.show('macro')")
+    time.sleep(0.3)
 
     # -- smoothness while the window is resized (frames measured inside the page)
     js(window, """window.__frames = []; (function tick(t) { window.__frames.push(t); if (window.__frames.length < 2000 && !window.__stopFrames) requestAnimationFrame(tick); })(performance.now());""")
@@ -838,7 +859,7 @@ def tool_tests(window, ctl, kb, ms, keyboard, mouse, tap):
         check("F9 picks the spot (real key)", ok, f"page spot {js(window, 'JSON.stringify(bat.pages.autoclicker.spot)')}, mouse at {(tx, ty)}")
         time.sleep(0.4)
         mark = target.mark()
-        click('[data-page="autoclicker"] .runbar button')
+        click('[data-page="autoclicker"] .runbar .btn-big')
         done = wait_js(window, "!bat.tools.autoclicker.running && document.querySelector('[data-page=\"autoclicker\"] .runbar .status span').textContent.startsWith('Finished')", 6)
         time.sleep(0.3)
         downs = target.since(mark, "down")
@@ -2365,7 +2386,7 @@ def release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
     # -- the files of the release are all there
     def files():
         need = ["README.md", "LICENSE.txt", "Guide.txt", "CHANGES.txt", "requirements.txt", "Build App.bat", "AutoKit_V2_App.spec",
-                "app_version_info.txt", "Run AutoKit.bat", "Run SelfTest.bat", "webui/icon.ico"]
+                "setup_app.py", "Run AutoKit.bat", "Run SelfTest.bat", "webui/icon.ico"]
         missing = [n for n in need if not (HERE / n).exists()]
         check("the release files are there (README, LICENSE, the guide, the .exe build files)", not missing, f"missing: {missing}")
     part("the release files", files)
@@ -2392,10 +2413,11 @@ def release_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, set
 
 
 def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
-    """Version 2.1: the important fixes (Esc while Shift is held, Space and the Start button,
+    """Version 2.1 and 2.2: the important fixes (Esc while Shift is held, Space and the Start button,
     the cooldown, emoji, the smooth mouse) and the new things (macro blocks with a real drag,
     several macros with their own hotkeys, AFK mode, "only while this window is in front",
-    the Test button, Share and Import, the games list, the chart on Home)."""
+    the Test button, Share and Import, the games list, the chart on Home; the button for the
+    sidebar, the big code, Windows' Share window, files that are double-clicked)."""
     TITLE = "self-test target"
 
     def part(name, fn):
@@ -2468,7 +2490,7 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
     def own_space():
         setup("autopress", {"keys": [{"key": "space", "hold": "20", "wait": "20"}], "together": False, "type": "Single",
                             "interval": ["0", "0", "0", "120"], "mode": "Toggle", "rules": times(5)})
-        click_on('[data-page="autopress"] .runbar button')
+        click_on('[data-page="autopress"] .runbar .btn-big')
         done = wait_js(window, "!bat.tools.autopress.running && /^(Finished|Stopped)/.test(document.querySelector("
                                "'[data-page=\"autopress\"].page .runbar .status span').textContent)", 6)
         text = status("autopress")
@@ -2702,7 +2724,7 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
         loaded = js(window, "bat.call('profile_load', 'macro', " + json.dumps(back.get("name", "")) + ")") or {}
         js(window, "bat.call('profile_delete', 'macro', " + json.dumps(back.get("name", "")) + ")")
         check("Share and Import: one file, what it can do is told first, and the same macro comes back",
-              r.get("ok") and r.get("filename") == "Self-test share.autokit" and any("Windows key" in w for w in look.get("warn", []))
+              r.get("ok") and r.get("filename") == "Self-test share.akm" and any("Windows key" in w for w in look.get("warn", []))
               and loaded.get("code") == data["code"], f"{r.get('inside')} | {look.get('does')} | {look.get('warn')}")
         js(window, "bat.show('home')")
         time.sleep(0.4)
@@ -2710,6 +2732,92 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
         check("Home > The last 31 days: today has its column", bar and bar >= 1.5, f"{bar} pixels | {js(window, 'bat.pages.home.chart.sum.textContent')}")
         shot("home_chart")
     part("Share, Import and the chart", share)
+
+    # -- the button at the top left: only the icons, or the names too
+    def sidebar():
+        wide = lambda: js(window, "Math.round(document.getElementById('sidebar').getBoundingClientRect().width)")        # noqa: E731
+        js(window, "bat.data.sidebar = 'names'; bat.applyNav()")
+        before = wide()
+        click_on("#nav-size")
+        small = wide()
+        shot("only_icons")
+        click_on("#nav-size")
+        again = wide()
+        check("the button at the top left: only the icons, and the names again (real clicks)", before > 200 and small < 80 and again == before, f"{before} -> {small} -> {again} px")
+    part("the sidebar", sidebar)
+
+    # -- the code gets the page, and full size makes the window as big as the screen
+    def big_code():
+        js(window, "bat.show('macro'); bat.pages.macro.setView('Code'); bat.pages.macro.showTab('')")
+        time.sleep(0.4)
+        share_of = lambda: js(window, "(() => { const r = bat.pages.macro.editor.el.getBoundingClientRect(); return r.width * r.height / innerWidth / innerHeight })()")       # noqa: E731
+        usual = share_of()
+        check("the code gets nearly half of the window or more (a quarter in V2.1)", usual > 0.42, f"{usual:.0%}")
+        if sys.platform != "win32":
+            return
+        u, hwnd = _user32(), ctypes_ptr(ctl.window_hwnd)
+        click_on(".macro-tools .full")
+        time.sleep(1.0)
+        big, full = bool(u.IsZoomed(hwnd)), share_of()
+        drawn_again(window, "in full size")
+        shot("full_size")
+        click_on(".macro-tools .full")
+        time.sleep(1.0)
+        check("Full size: the window gets as big as the screen, the code nearly fills it, and both go back", big and full > 0.7 and not u.IsZoomed(hwnd) and abs(share_of() - usual) < 0.05,
+              f"as big as the screen: {big}, the code {full:.0%}; after it: {bool(u.IsZoomed(hwnd))}, {share_of():.0%}")
+    part("the big code", big_code)
+
+    # -- a macro's code as a file: Copy file (the real clipboard), and opening it with a double-click
+    def code_files():
+        from core import winutil
+        code = 'Log("from a file")'
+        old = winutil.get_clipboard() if sys.platform == "win32" else ""
+        f = js(window, "bat.call('profile_share', 'macro', 'Self-test code', " + json.dumps({"code": code}) + ", true)") or {}
+        r = js(window, f"bat.call('share_copy', {json.dumps(f.get('filename', ''))}, {json.dumps(f.get('text', ''))})") or {}
+        there = _clipboard_files()
+        check("Copy file: a file Name.akc is on the clipboard, like after Ctrl+C in a folder", f.get("filename") == "Self-test code.akc" and r.get("ok") and len(there) == 1
+              and there[0].endswith("Self-test code.akc") and Path(there[0]).read_text(encoding="utf-8").strip() == code, f"{f.get('filename')} | {r} | {there}")
+        if sys.platform == "win32":
+            winutil.set_clipboard(old or "")
+        if there:
+            ctl.open_file(there[0])
+            asked = wait_js(window, "!!document.querySelector('.dialog.facts') && document.querySelector('.dialog.facts h3').textContent.includes('Self-test code')", 4)
+            shot("open_file")
+            js(window, "(b => b && b.click())(document.querySelector('.dialog.facts .btn:not(.btn-primary)'))")
+            check("a file that is double-clicked: AutoKit asks first what to do with it", asked)
+    part("the code as a file", code_files)
+
+    # -- Windows' own Share window
+    def share_window():
+        if sys.platform != "win32":
+            return
+        js(window, "bat.show('macro')")
+        time.sleep(0.4)
+        click_on('[data-page="macro"].page h1')               # AutoKit is in front, like after a click on Share
+        events = []
+        real = ctl._share_event
+        ctl._share_event = lambda ev: (events.append(ev), real(ev))
+        ctl._share = None
+        try:
+            t0 = time.perf_counter()
+            r = ctl.share_window("Self-test share.akc", 'Log("shared")\n')
+            took = time.perf_counter() - t0
+            if not r.get("ok"):
+                return check("Share: Windows' own Share window opens", False, f"{r.get('message')} {('| needs: pip install ' + r['need']) if r.get('need') else ''}", warn=True)
+            time.sleep(2.0)                                   # (no picture of it: it can show the names of people)
+            autokit = lambda: _user32().GetForegroundWindow() & 0xFFFFFFFF == ctl.window_hwnd & 0xFFFFFFFF      # noqa: E731
+            there = "" if autokit() else _front_kind()
+            if there:
+                tap(keyboard.Key.esc)
+                time.sleep(1.8)
+            check("Share: Windows' own Share window opens, Esc closes it, and the keyboard is back in AutoKit", there and autokit(),
+                  f"after {took:.1f} s | in front then: {there or 'AutoKit'} | after Esc: {'AutoKit' if autokit() else _front_kind()} | "
+                  f"it said: {[e.get('ev') for e in events]}", warn=True)
+        finally:
+            ctl._share_event = real
+            if ctl._share is not None:
+                ctl._share.stop()
+    part("the Share window", share_window)
 
     # -- the microphone (only how loud it is right now: nothing is kept)
     def microphone():
@@ -2769,11 +2877,11 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
         time.sleep(0.5)
         spot = click_on('[data-page="macro"] .ed-scroll', 0.4, 0.6)
         ms.click(mouse.Button.right)
-        time.sleep(0.7)
-        menu = whose((spot[0] + 14, spot[1] + 14)) if spot else ""
+        time.sleep(0.5)
+        menu = js(window, "[...document.querySelectorAll('.text-menu .im-name')].map(x => x.textContent)") or []
         tap(keyboard.Key.esc)
         time.sleep(0.3)
-        check("a right click in the code has the menu of Windows (Cut, Copy, Paste)", menu == "helper", f"there is: {menu}")
+        check("a right click in the code has a menu (Copy, Paste ...)", spot and "Paste" in menu and "Select all" in menu, f"there is: {menu}")
     part("saving a file", save_as)
 
     # -- AutoKit as you start it (its own process, with empty settings): it opens, and its X closes it
@@ -2804,7 +2912,7 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
             took = time.perf_counter() - t0
             log = Path(folder) / "logs" / "app.log"
             errors = [x for x in (log.read_text(encoding="utf-8").splitlines() if log.is_file() else []) if " ERROR " in x]
-            check("AutoKit as you start it: it opens, and its X closes it", opened and ended == 0 and took < 8 and not errors,
+            check("AutoKit as you start it: it opens, and its X closes it", opened and ended == 0 and took < 4 and not errors,
                   f"opened {opened} | " + (f"closed after {took:.1f} s" if ended is not None else "it did NOT close within 12 s") + f" | errors in its log: {errors[:2]}")
         finally:
             if app.poll() is None:
@@ -2823,6 +2931,33 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
         except Exception as exc:
             info("the newest version on GitHub", f"could not be read: {type(exc).__name__}: {exc}")
     part("the newest version", version)
+
+
+def _clipboard_files() -> list:
+    """The files that Ctrl+V would put somewhere now."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes as w
+    u, sh = ctypes.WinDLL("user32"), ctypes.WinDLL("shell32")
+    u.GetClipboardData.restype = w.HANDLE
+    sh.DragQueryFileW.argtypes = [w.HANDLE, w.UINT, w.LPWSTR, w.UINT]
+    out = []
+    for _ in range(10):
+        if u.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        return []
+    try:
+        drop = u.GetClipboardData(15)                          # CF_HDROP
+        for i in range(sh.DragQueryFileW(drop, 0xFFFFFFFF, None, 0) if drop else 0):
+            buf = ctypes.create_unicode_buffer(1024)
+            sh.DragQueryFileW(drop, i, buf, 1024)
+            out.append(buf.value)
+    finally:
+        u.CloseClipboard()
+    return out
 
 
 def ctypes_ptr(value):
