@@ -1,0 +1,732 @@
+AutoKit - the history of version 2
+==================================
+Version 2 was built stage by stage, each one tested on a real Windows PC with the
+self-test. This is what each stage added (newest first). The guide is in Guide.txt.
+
+V2.5.0 - THE TEXT FINDER, PICTURES EVERYWHERE, AND MORE FOR WEBSITES
+NEW
+ * The text finder: AutoKit finds a text on the screen with Windows' own text reader (no
+   internet, nothing to install). Screen Finder: "A text". Detector: "A text shows up on
+   the screen (or goes away)". Macros: FindText, WaitForText, WaitForTextGone, ReadText,
+   ReadNumber, DetectorAddText. AutoKit's own window is never read.
+ * Detector action "Take a picture": of the screen, an area, the window in front or the
+   website; into the screenshots folder, the Image Library (the next one replaces it, or
+   gets a new name), or both. (It was "Save a screenshot": the screen, into the folder.)
+ * Discord messages and answers can have a picture of an area or of the website too.
+   DiscordSend and DiscordReply can send a picture file (like the one Screenshot() gives).
+ * Two more website detectors: "A number on a website goes up or down" (like a price:
+   below or above a number, or it changes; {number}) and "A picture shows up on a
+   website". Macros: DetectorAddWebNumber and DetectorAddWebPicture.
+ * Detector action "Use the hidden browser": open a website, click a text or button,
+   click where the picture was found, type, press a key, load it again.
+ * Macro commands for websites: WebTakePicture (into the Image Library), WebWaitForImage,
+   WebSelect (a list box), WebCount, and WebScreenshot can save a part of the website.
+ * The check of the .exe and the self-test also test the text finder.
+
+
+V2.4.0 - THE WEB PAGE: A HIDDEN WEB BROWSER
+NEW
+ * The Web page: AutoKit's own web browser, Microsoft Edge with no window. Write an address
+   and click Open: a small live picture shows the website. Click on the picture to click in
+   it, type to type into it (Enter, Tab, the arrows, Ctrl+V), the wheel scrolls; back, load
+   again, "Copy its text" and "Copy as macro code". Your mouse, keyboard and own browser are
+   never touched. It has none of your sign-ins, and it forgets everything when it closes
+   (with Close, or by itself after 5 minutes without use).
+ * 18 macro commands for websites: WebOpen, WebHas, WaitForWebText (it can load the website
+   again every few minutes), WebText, WebNumber ("Price: 1,299.50" gives 1299.5), WebClick
+   (by the text of a button or link), WebType (into a box, by its label), WebPress,
+   WebScroll, WebBack, WebReload, WebURL, WebTitle, WebFindImage and WebClickAt (a picture
+   of the Image Library in the website), WebScript (JavaScript), WebScreenshot, WebClose.
+   A macro uses the Web page's hidden page, so you can watch it there. In test mode, clicks
+   and typing in a website are only written in the Log. Stop works while a website loads.
+ * Detector: "A website shows a text" - it checks a website every few minutes (from 30
+   seconds), when it shows a text, no longer shows it, or changes. {url} and {title} in its
+   actions; a Discord message can have a picture of the website. Its Test button opens the
+   website and tells what it sees. A macro can make one: DetectorAddWebsite.
+ * DiscordSend and DiscordReply can send a picture of the website ("web").
+ * Shared files say when they open websites, which ones, and warn when a macro could send
+   what it reads on this PC to a website.
+ * The check of the .exe and the self-test test the hidden browser too.
+
+
+V2.3.1 - DISCORD MESSAGES, AND MACRO COMMANDS FOR EVERYTHING
+NEW
+ * Detector: "A Discord message arrives". AutoKit reads the messages of your Discord server with
+   a bot of your own (free; the detector's "Set up the bot..." shows the 4 steps). Choose the
+   server, the channels, who wrote it (people, bots, or names), its text (has / is / starts with)
+   and what it must have (a picture, a file, a link, a mention of the bot). The Test button tells
+   what it sees, and why a message does not fit. The bot's token stays on this computer only.
+ * In the actions of that detector, {message}, {author}, {channel}, {server}, {link} and {picture}
+   become the message's text, who wrote it, its channel, the server, a link and its first picture
+   (also in "Type text"). A new action answers it: "Answer in Discord (with the bot)", with a
+   picture of the screen if you want. AutoKit's own messages never make a detector fire.
+ * 57 new macro commands, for (nearly) everything the app can do:
+   - Discord: DiscordSend, WaitForDiscordMessage, DiscordMessage, DiscordReply.
+   - The tools: ToolStart (with a profile), ToolStop, ToolRunning, WaitForToolEnd, LoadProfile,
+     StopEverything.
+   - Detectors made by a macro: DetectorAddPicture, DetectorAddPixel, DetectorAddColor,
+     DetectorAddChange, DetectorAddSound, DetectorAddMic, DetectorAddRecordedSound,
+     DetectorAddWindow, DetectorAddIdle, DetectorAddKey, DetectorAddTime, DetectorAddEvery,
+     DetectorAddProgram, DetectorAddFile, DetectorAddClipboard, DetectorAddInternet,
+     DetectorAddCPU, DetectorAddBattery, DetectorAddAppEvent, DetectorAddDiscord, DetectorRemove,
+     DetectorExists.
+   - What detectors watch for, without a detector: WaitForImageGone, WaitForPixel, MicLevel,
+     WaitForMic, WaitForWindowClose, WaitForWindowActive, WaitForClipboard, WaitForProgram,
+     WaitForProgramClose, WaitForIdle, WaitForInput, WaitForOnline, WaitForOffline.
+   - The clock: WaitForTime, Clock, Hour, Minute, Weekday, Date.
+   - The Timing page: TimerSet, TimerRunning, StopwatchRunning, StopwatchLaps.
+   - Pictures: TakePicture (into the Image Library, usable at once) and Screenshot.
+FIXED
+ * A position can be typed or pasted in a detector now: 750x550, 750, 550, or X 750 Y 550 (what
+   Screen Info copies). An area too: 100x200 → 500x600 (two corners; empty: the whole screen).
+ * After the Discord bot is set up, AutoKit shows the next step at once: "Add it to a server".
+ * A copied color can be pasted now: into a detector's color, Screen Finder's color, the colors
+   of the overlays and a color in the macro blocks. It may look like #FF8800, ff8800, #f80,
+   rgb(255, 136, 0), 255, 136, 0, or the text that Screen Info copies. Before, a detector's color
+   could only be chosen in Windows' color window or picked from the screen.
+ * Cancel in the uninstall window really changes nothing now. Before (since V2.2.0), the window
+   closed, but then the app's own folder was deleted anyway: your settings and macros stayed, the
+   Start menu shortcut gave an error, and AutoKit said that it runs from its Python files. If that
+   happened to you: double-click the setup file of AutoKit and click Repair.
+CHANGED
+ * A name for a key or a combo (Settings > Configure keys) can now be in any language, like
+   Russian, Greek, Japanese or Hindi.
+ * A shared file never has a Discord bot token in it (like a webhook link before).
+ * The self-test also tries the uninstall window (Cancel there must change nothing: with a pretend
+   app in a folder of its own), Ctrl+V of a copied color, and the new macro commands.
+
+V2.2.3 - WHAT AUTOKIT OPENS IS REALLY IN FRONT OF IT
+FIXED
+ * A folder, a web page or another window that AutoKit opens is now in front of AutoKit's window,
+   where you see it. V2.2.2 tried this too, but after a click with your own mouse Windows said
+   no, and the new window stayed behind AutoKit. Now AutoKit asks Windows in a better way, and
+   it looks if the new window is really over its own. If it is not, AutoKit lifts it up.
+ * The same for the "Open" and "Save as" windows, for the windows of the setup, for AutoKit's
+   own window (a click on its icon next to the clock, or when you start it a second time), and
+   for the macro command FocusWindow.
+ * On the Macro page, Ctrl+S, Ctrl+D and Ctrl+/ now work with every keyboard language, and in
+   the blocks also Ctrl+Z, Ctrl+Y, Ctrl+C and Ctrl+X. Before, with a language that has its own
+   letters (like Russian or Greek), you had to switch to English first.
+ * "Update now" waits a moment when a virus scanner still looks at the new file.
+
+V2.2.2 - BACKUPS, UPDATES WITH ONE CLICK, AND WINDOWS THAT COME TO THE FRONT
+NEW
+ * BACKUP (Settings > Backup): "Save a backup..." puts everything into one .zip file: your
+   settings, macros, profiles, pictures and statistics. "Load a backup..." puts everything
+   from such a file back, also from the one that the uninstall window saved. First AutoKit
+   shows what is in it. Then it closes and opens again by itself. If you want, it deletes
+   the .zip file after it (into the recycle bin), and for one day you can undo it all.
+ * UPDATE NOW: the note about a new version has this button. It downloads the new version from
+   GitHub, checks it and installs it, so you do not need the browser any more. Nothing is
+   downloaded before you click. (From V2.2.1 to this version you still download the file.)
+   After an update, a note says so, with a link to what is new.
+ * WHAT AUTOKIT OPENS COMES TO THE FRONT: a folder, a web page or the uninstall window is in
+   front now, and the keyboard is in it. Before, it stayed behind AutoKit's window.
+ * START WITH WINDOWS (Settings > Start and sounds, off at first): AutoKit then waits as the
+   small icon next to the clock. The hotkeys work at once, and a click on the icon opens the
+   window. The X of the window still closes AutoKit completely.
+ * A SHORT SOUND when a tool starts and when it stops (Settings > Start and sounds, off at
+   first). Good for games in full screen, where you cannot see if your hotkey worked.
+ * ONLY THE ICONS: the name and the hotkey of a tool appear next to its icon at once.
+ * Settings has links at the top that go to Hotkeys, Keys, Backup and so on. AutoKit opens on
+   the page where you were the last time, and the pages appear smoothly.
+
+FIXED
+ * A backup of the statistics that was copied into the data folder while AutoKit was open was
+   lost, because AutoKit writes its own when it closes. "Load a backup..." takes care of that.
+ * After an update AutoKit could say "Another AutoKit is open too", although that was only the
+   window of its own setup.
+ * AutoKit was closed and opened again very quickly: its new window could get lost, because
+   Microsoft Edge was still closing the old one. It is opened once more then.
+ * Settings: the names of the themes touched the line below them.
+ * Image Library: the letters in the search box were too big, and "No pictures yet" was
+   squeezed into a narrow column.
+
+V2.2.1 - THE LIST OF THE TOOLS OPENS AND CLOSES SMOOTHLY
+NEW
+ * The button at the top left (only the icons, or the names too) has a fast, smooth
+   animation now. It takes 0.2 seconds, and the icons stay where they are. Are animations
+   switched off in Windows (Settings > Accessibility > Visual effects)? Then there is none.
+
+V2.2.0 - A REAL APP OF YOUR PC, AND MUCH MORE ROOM FOR YOUR MACRO
+NEW
+ * AUTOKIT IS INSTALLED NOW: double-click AutoKit_V2.2.0_App.exe once, and AutoKit gets its
+   own place on your PC (no admin rights). The old .exe had to unpack 200 MB at every start.
+   Now it does that only one time: AutoKit opens in half a second, and not in 3 seconds
+   (measured on a real PC). There is a shortcut in the Start menu (and on the desktop if
+   you want), and the download is smaller: 60 MB instead of 80. Your settings, macros and
+   profiles stay as they are.
+ * UNINSTALL: Settings > About > "Uninstall AutoKit...", or Windows' own Settings > Apps. A
+   small window asks if you are sure and what you want to save first: everything, only
+   your macros and profiles, or nothing. Then AutoKit deletes all of its files.
+ * ONLY THE ICONS: the button at the top left shows only the icons of the tools, or their
+   names too. AutoKit remembers it.
+ * MUCH MORE ROOM FOR YOUR MACRO: the code (or the blocks) now has more than twice as much
+   room as before. The problems, the variables and the log open below it when you click
+   them, and you can drag them bigger. "Full size" gives your macro the whole screen.
+ * SAVE AS... opens Windows' own window that asks where to save, and SHARE... opens Windows'
+   own Share window, with apps like WhatsApp and mail (Windows and your apps decide which
+   ones are there). COPY FILE copies the file: press Ctrl+V in any chat, Discord too.
+ * NEW FILE NAMES: the ending of a profile says which page it belongs to: .aka AutoClicker,
+   .akp AutoPress, .akf Screen Finder, .akd Detector, .akm Macro. The code of a macro is
+   .akc: that is a plain text, so Notepad can open it too. The .autokit files of V2.1 still
+   open.
+ * DOUBLE-CLICK A FILE like these in its folder: AutoKit opens, shows what is in it and asks
+   what to do. Nothing in it starts by itself.
+ * THE DOWNLOADS HAVE THE VERSION IN THEIR NAME: AutoKit_V2.2.0_App.exe and
+   AutoKit_V2.2.0_Source.zip.
+
+FIXED
+ * With Python (not the .exe): a right-click in a text box has a menu again (Cut, Copy,
+   Paste, Select all), and closing the window writes no error into the log any more.
+ * AutoKit ends faster when you close its window.
+ * Many macros: their tabs get smaller, and the tab of the open macro is always in view.
+ * A message to the page could get lost when the page was loaded again in the same moment.
+
+
+V2.1.0 - 52 FIXES AND 12 NEW THINGS
+NEW
+ * MACRO BLOCKS: build a macro by dragging blocks, like in Scratch (Macro page: Code |
+   Blocks). It is the same macro both ways: change it as blocks, look at the code, go
+   back. Notes and lines the blocks do not know stay as they are. Ctrl+Z works.
+ * SEVERAL MACROS: tabs above the code, each with its own name, its own hotkey and its
+   own Once / Times / Loop. Right-click a tab (or click it again) for everything else.
+ * VERSIONS of a macro: AutoKit keeps the last 20 states of its code. Look at an old one
+   and bring it back.
+ * COPY FOR AI: your code, its problems and the whole macro language as one text, to
+   paste into a chat with an AI.
+ * AFK MODE (AutoClicker and AutoPress): work only while one window (a game) is in front,
+   keep the PC awake, and tell you what happened when you come back.
+ * DETECTOR: a Test button ("what does it see right now?", with a frame around it), "Only
+   while this window is in front", a new action "Send a Discord message" (with a picture
+   if you want; with a webhook link of your own channel), and profiles.
+ * SHARE AND IMPORT: a profile as one file (Name.autokit) with its pictures, sounds and
+   keys, for a friend or another PC. Import first shows what is in it and what it can do.
+   Nothing in it starts by itself. You can also drop the file on the window.
+ * GAMES WHERE AUTOKIT STAYS OFF (Settings): while a game on your list is in front, no
+   tool starts, and running tools stop. The list is empty until you add a game.
+ * A NOTE WHEN A NEW VERSION IS OUT: once a day AutoKit asks GitHub for the name of the
+   newest version. It sends nothing about you and downloads nothing. The switch is in
+   Settings > About.
+ * THE LAST 31 DAYS on Home: how long the tools ran each day, as a chart or a table.
+
+FIXED: the important ones
+ * Esc now stops everything also while Shift, Ctrl, Alt or Windows is held down. The key of
+   a tool stops it then too, and starts it while Shift is held.
+ * A tool that presses Space or Enter no longer stops itself when you started it with its
+   Start button.
+ * The Detector no longer gets stuck when a color or a picture comes back during the
+   cooldown.
+ * Only one AutoKit window per data folder: a second start shows the first window. (Two
+   windows could write old settings over new ones.)
+ * AutoPress: the Hold and "Then wait" boxes keep the focus while you type.
+ * The place of an overlay you dragged, and ShowOverlay / HideOverlay / DetectorOn /
+   DetectorOff in a macro, are saved.
+ * The macro check no longer finds errors in good code (a function that gives back a
+   position, after X = false).
+
+FIXED: macros
+ * Online() said "true" the first time in a run, even without internet.
+ * Enter after stop, not, or a variable makes a new line (the word list closes).
+ * Loading a profile can be undone: Ctrl+Z, or the versions.
+ * After a recording only a button answers the question (a click next to it threw the
+   recording away).
+ * A recording keeps the letters that are also in a hotkey (Ctrl+Shift+A: "banana" was
+   "bnn"), and it writes the letters of your own keyboard language.
+ * Stopping a very long recording no longer freezes the app.
+ * The main code and an always part can use the same function at the same time.
+ * Type("...") can write emoji.
+ * A line with a color gets its indent. "#decade" is a note and not a color. Press("+")
+   works. Small number signs (like the square sign) no longer break the check.
+ * No more wrong tip "These lines are the same" when only a color is different.
+ * stop at the end counts as a run. Functions that call themselves many times work, and
+   an error in them has its line number. An error in together: stops at once.
+ * Typing in macros of 10,000 lines is fast.
+ * Combos can also be written: Block a combo and Add combo (Alt+F4 would close the window).
+
+FIXED: the Detector
+ * The microphone and recorded sounds work (WaitForRecordedSound in a macro too). AutoKit said
+   that a library is missing, although it was there. When you change to other speakers or
+   headphones, it listens to the new ones. More kinds of microphones work.
+ * It follows a picture that gets a new name, and deleting a picture says where it is used.
+ * An empty "Check" box stays empty. Two detectors can use the same key.
+ * Changes count at once while it runs (on / off too). While one detector waits or runs a
+   macro, the others go on watching.
+ * "Every 5 minutes" fires once after the PC wakes up, not two times.
+ * "You come back" and "No input for" no longer take AutoKit's own clicks for yours. (Your
+   old "No input for" detectors stay as they were: "Own clicks" has the choice.)
+
+FIXED: the window, when pywebview draws it (not the .exe)
+ * Closing it could end in "Not responding".
+ * It could come back black after a recording or a search had made it step aside. Now it steps
+   aside in another way, and it repairs its picture if Windows loses it.
+ * Files can be saved there (Share, Export, Language .txt): you choose the place.
+
+FIXED: everything else
+ * Screen Finder: "Smooth" finds its way when Windows speeds up the mouse, and "By pixels"
+   when the mouse sensitivity of a game is high: it measures how far the mouse really goes.
+ * A second screen on the left: searches on "All screens" look at it, areas and spots can
+   have negative numbers there, and overlays can stay on it.
+ * AutoClicker says when it skipped clicks because the mouse was over AutoKit.
+ * AutoPress, the Detector and Screen Finder say so when they would press one of AutoKit's
+   own hotkeys. Digits and signs as a hotkey give the same warning as letters.
+ * A press of your hotkey could get lost while AutoKit pressed keys very fast. Now every press
+   counts.
+ * A hotkey without a key (like "Pick a spot"): buttons and hints say what to do. They said
+   "press no key", or nothing.
+ * "Put all keys back" puts all keys back. Shift alone is no hotkey. "Pick spot" ends when
+   you go to another page.
+ * A timer that starts a tool again and again ends with Esc.
+ * The stopwatch: Export says "Saved", a deleted line stays away, laps after 500 have the
+   right number.
+ * Pictures: damaged files are refused, 16-bit pictures work, long names stay different.
+ * Profiles: "Save as..." asks before it replaces one. "Load again" loads the chosen one
+   once more. Names that Windows does not allow (con) give the right message.
+ * Questions: Enter on Cancel cancels.
+ * A damaged settings file is kept, AutoKit uses the copy from the last good start, and it
+   tells you. Damaged stats or a damaged stopwatch history cannot stop it from starting.
+ * A run that was going on when AutoKit closed is in the stats.
+ * The color of a pixel: when Windows says no for a moment, AutoKit asks again. (A macro could
+   stop with "cannot read" there.)
+ * The window remembers its size and place, also when you close it while it is minimized, and it
+   opens on a screen that is really there. Cards go under each other in a narrow window.
+   "Same as Windows" follows Windows at once. Home shows when the stopwatch runs.
+ * AutoKit no longer jumps in front of your game after Screen Finder or a recording when you
+   had minimized it yourself.
+
+V2 - ON GITHUB
+ * AutoKit V2 and AutoKit V1 basic are on GitHub: https://github.com/TheEternalCoder/AutoKit
+   Each one as an app (one .exe: just run it) and as source code.
+ * Made by TheEternalCoder, shared under CC BY-NC-SA 4.0 (LICENSE.txt): free to use,
+   share and change for non-commercial use, with credit. Settings > About says so, and
+   has the project link and an "Open the data folder" button.
+ * Build App.bat makes AutoKit_V2_App.exe (with PyInstaller) and checks it: every part of
+   the app and every library loads in the .exe, the page is in it, the data folder can
+   be written, a helper process answers, Edge is there (AutoKit_V2_App.exe --check).
+ * The .exe keeps your data in AppData\Roaming\AutoKit (from the source code it stays in
+   the "data" folder). Pinning it to the taskbar pins the .exe.
+ * The taskbar: each copy of AutoKit (each .exe, each source folder) has its own taskbar
+   id. Windows remembers a shortcut for every id; when all copies shared one, a copy
+   that was moved or deleted took over the button (a blank icon, and a pin that
+   started nothing).
+ * The version is called V2 (no more 2.0.0).
+ * The example "When the download finishes" watches your own Downloads folder ("~/Downloads"
+   = your user folder's Downloads), so it works without a change.
+ * The self-test has about 25 more checks: every page and every example, the credit,
+   right and middle clicks, the mouse wheel, Shift + A together, Esc for a tool, fast
+   clicking, profiles, the settings file, Hotkeys > Reset, the tray's Show and Stop, the
+   tour, the .exe's check, a helper process, speed and memory.
+ * README.md (the project page), Guide.txt (this guide, was README.txt), LICENSE.txt.
+
+2.0.0 - THE RELEASE
+ * The name AutoKit (it was BestAutoThings).
+ * The old "classic" window is gone from version 2: AutoKit V1 (1.3.0) is the basic
+   version now, as its own download. Version 2 has everything in one new window.
+ * The self-test starts with "Run SelfTest.bat" (it was "Run SelfTest New Window.bat").
+ * Fixed: the self-test still looked for the old Dark / Light switch (Stage 12.2 made the
+   themes tiles) and stopped early.
+
+WHAT IS NEW IN STAGE 12.2
+ * THEMES (Settings > Appearance), each with a little preview:
+     Dark, Midnight (pure black: for OLED screens and dark rooms), Nord (calm blue-grey),
+     Light, Sand (warm and light), and Same as Windows (dark or light, like Windows).
+   Two more accent colors: pink and red (7 in all).
+ * MORE THAN ONE SCREEN (Settings > Screens): "the whole screen" can be the main screen or
+   all screens together. It is where Screen Finder, the Detector and the macro commands
+   (SearchForImage, WaitForColor ...) look when no area is chosen. All screens is a little
+   slower to search, so the main screen stays the first choice. Areas and spots can be on
+   any screen either way, and picking works on every screen. Settings > Screens and Screen
+   Info list your screens (size, place, scaling).
+ * Smart recording takes the picture of a click on any screen (it was the main one only).
+ * The self-test now sets the taskbar name and icon the same way the app does (the 12.1.1
+   test version was not needed: 12.1 already showed AutoKit's name and icon).
+
+WHAT IS NEW IN STAGE 12.1
+ * THE APP IS NOW CALLED AUTOKIT (it was BestAutoThings), with its own icon: a mouse
+   pointer that clicks. The icon is on the window, the taskbar, the tray and the sidebar.
+ * NO MORE BLACK TERMINAL WINDOW: "Run AutoKit.bat" starts the app with pythonw (Python
+   without a console). A double-click on AutoKit.pyw does the same. If something goes
+   wrong at the start, a message box says what (and data/logs/app.log has the details).
+ * ITS OWN TASKBAR BUTTON: the window used to look like a Microsoft Edge window there (a
+   web icon, and "Microsoft Edge" in the right-click menu). Now it shows the AutoKit icon
+   and name, and "Pin to taskbar" pins AutoKit itself (it starts with no terminal).
+ * KEEP YOUR SETTINGS: the new folder is called AutoKit. To keep your settings, macros,
+   profiles, pictures, sounds and stats, copy the "data" folder from the old
+   BestAutoThings folder into the new AutoKit folder (before you start it).
+ * Fixed: the tray's error in the terminal when the app closed (Stage 11.5).
+
+WHAT IS NEW IN STAGE 11.5
+ * THE MACRO LANGUAGE AS A TEXT FILE: the Macro page's "Language .txt" button saves the
+   whole macro language where you choose: the rules, every command with an example, the
+   background parts, the 8 example macros and every key name (your own key names too).
+   It is made from the app's code each time, so it is always up to date. Give it to an AI
+   with what you want, and it can write the macro for you.
+ * THE TRAY ICON (the corner of the taskbar, next to the clock): a click shows the window;
+   a right-click opens a menu to start or stop any tool, stop everything, or quit. Its
+   tooltip says what is running. Settings > Appearance can switch it off. (No extra library.)
+ * YOUR STATS AND RECENT RUNS (Home page): for each tool, how much it did today and in all
+   (clicks, presses, runs, finds, fires) and how long it ran; below, the last runs with the
+   time and what each one did. "Clear" starts from 0. Saved in data/stats.json.
+   Test runs of a macro are not counted.
+ * A SHORT TOUR at the first start: 8 steps that show the main parts of the app (Esc or
+   Skip ends it). Settings > About > "Show the tour again".
+ * 11.5.1: the language file is no longer written into the app's folder (the button makes
+   it where you choose), and the tray no longer shows an error in the black window when
+   the app closes (a Windows call got a 64-bit number it did not expect).
+ * Fix from the Stage 11 report: WaitForKey("F12") missed a very short tap (the self-test
+   presses a key for only a few ms; it only looked at the keys every 10 ms). Now it hears
+   every press through the keyboard hook. Other keys held with it (like Shift) do not matter.
+ * Still to come (Stage 12): more themes, multi-monitor checks, polish, and the release.
+   A scheduler is not needed as its own tool: the Detector's "At a time of day" and
+   "Every few minutes" with "Start a tool" or "Run macro code" do it.
+
+WHAT IS NEW IN STAGE 11
+ * NEW MACRO COMMANDS for the Timing and Detector pages (30 of them; Insert menu > Timing
+   and Detector, and in the command list for people and AI):
+     Timing     StopwatchStart(), StopwatchPause(), StopwatchLap(), StopwatchReset(),
+                StopwatchTime(), TimerStart(5m), TimerPause(), TimerReset(), TimerLeft(),
+                WaitForTimer(), Flash("Boss is here!", 2000), ShowOverlay("Overlay 1"),
+                HideOverlay("Overlay 1")
+     Detector   DetectorStart(), DetectorStop(), DetectorOn("Low health"),
+                DetectorOff("Low health"), DetectorFired("Fish bite"),
+                and the Detector's checks right inside a macro:
+                SoundLevel(), WaitForSound(20, 10s), WaitForRecordedSound("Fish bite"),
+                IdleTime(), WaitForChange(800x400, 1100x600, 10), WaitForFile(folder, "*.zip"),
+                IsKeyDown("Shift"), WaitForKey("F12"), ProgramRunning("Discord"), CPU(),
+                Battery(), Online()
+   Test mode works with them too: what they would do is written in the Log.
+ * EXAMPLES (Macro page > Examples): 8 ready macros - Anti-AFK (walks, jumps and turns at
+   random times so a game does not kick you), a clicker with a human rhythm, click when a
+   color appears, fishing with a recorded sound, a break reminder, speedrun splits, "when
+   the download finishes", hold a key to auto-click.
+ * SETTINGS > HOTKEYS: every key the app listens to in one list (the tools, the emergency
+   stop, pick, record, macro pause, the stopwatch and timer keys). Click one and press the
+   new key or combo; X = no key, the arrow = its first key again, "Put all keys back".
+   Two hotkeys can never share a key, and the Start buttons, the Home cards and the Pick
+   buttons show the new keys at once.
+ * Fixes from the Stage 10.5 report:
+   - The 9 failures came from the keyboard layout: the test ran with the layout of another
+     language, where the B key types another letter. The app pressed the right keys. The self-test now checks keys by their key code and typing
+     by the text that really arrives in a text box, so it works with any layout. It also
+     writes the keyboard layout in the report.
+   - Typing text that the keyboard layout does not have (English letters with the layout
+     of another language) uses Windows' Unicode typing, so Type("ok") still types "ok".
+   - The "ConnectionAbortedError" in the black window when the self-test closes is gone
+     (a page that closes while an answer is on its way is normal).
+   - mss 10: the screen capture uses mss.MSS() when it exists (no more DeprecationWarning).
+
+WHAT IS NEW IN STAGE 10.5: THE DETECTOR (new in the sidebar, F11)
+ "When this happens -> do that". Add as many detectors as you like (up to 40); each one
+ watches for one thing and then does a list of things (up to 10). F11 (from any window,
+ games too) starts and stops watching with all the detectors that are switched on.
+ * WHAT IT CAN WATCH FOR (19 kinds)
+     Screen    - a picture from the Image Library appears / goes away (whole screen or an area)
+               - one pixel has (or loses) a color      - a color shows up anywhere in an area
+               - something moves or changes in an area (a message pops up, a flash ...)
+     Sound     - the computer plays a sound louder than a level (games, apps; no extra library)
+               - the microphone hears something        * needs: pip install soundcard
+               - a sound you recorded plays again (a fish bite, a notification ...): record it
+                 once with "Record (3 s)" and it is found again, louder or quieter
+                                                        * needs: pip install soundcard
+     Windows   - a window opens, closes, comes to the front or leaves it (by its title)
+     You       - you do nothing for a while (or come back)   - you press a key or a combo
+     Time      - at a time of day (on the days you choose)   - every few minutes
+     Computer  - a program starts or closes (notepad.exe ...) - a new file in a folder (a
+                 finished download) - something is copied - the internet goes down or comes
+                 back - the computer gets busy (CPU) - the battery gets low or is unplugged
+     This app  - a tool starts or stops, the timer ends, the stopwatch starts or pauses
+ * WHAT IT CAN DO: tell you (a sound, a message, the big flash on the screen), start or
+   stop a tool, press a key, type text, click (where it was found, at a point, or where the
+   mouse is; teleport or a smooth move), run macro code, the stopwatch (start, pause, lap,
+   reset), the timer, save a screenshot (data/screenshots), wait, stop (this detector, all
+   detectors, or everything like Esc).
+ * HOW OFTEN: each detector checks at its own pace (a pixel 10 times a second, the internet
+   every 5 s ...), and you can change it. "It fires": once when it starts (the usual), or
+   again and again while it is true. "Fire": the least time between two. "Fire at most":
+   N times, then that detector stops. Nothing is checked more often than needed: a page of
+   detectors that wait costs almost no CPU.
+ * The log "What happened" shows each time a detector fired, with the time and what it saw
+   (the color, the file name, the loudness ...). A detector that is set up wrong is told
+   before the start, by its name ("Pixel color": pick the point first.).
+ * Example: a fishing game - record the bite sound, then: "A sound you recorded plays
+   again" -> Click (where the mouse is) -> Wait 2000 ms -> Click.
+ * The two Stage 10 self-test failures are fixed: the "!" key test (the test expected the
+   wrong name for it) and dragging an overlay in move mode (Windows kept the old
+   click-through style; the overlay windows are now rebuilt when move mode changes).
+ * The self-test: what the Detector reads on your PC (programs, CPU, battery, idle time,
+   the sound), then 8 detectors at once with the real F11: a pixel turns green, a window
+   title, the stopwatch event, a key combo, the clipboard, a new file, a program, a beep.
+   It plays a few short beeps. If soundcard is installed it also records a beep tune and
+   finds it again.
+
+WHAT IS NEW IN STAGE 10: THE TIMING PAGE (new in the sidebar)
+ * STOPWATCH (everything your old stopwatch did, and more)
+     - F8 starts / pauses, Shift+F8 adds a lap, Ctrl+F8 resets - from any window, games too.
+       Click a key on the page to change it (or ✕ for no key).
+     - Milliseconds and the status (Running / Paused / Idle), laps (newest first).
+     - The history: one line per session (number, start, end, length, laps). The line is
+       saved at EVERY pause and updated in place, so pausing twice edits the same line; a
+       reset or closing the app saves it too. Delete a line, Clear, or Export as a text
+       file like the old history.txt.
+ * TIMER
+     - Hours / minutes / seconds, or a quick choice (30 s ... 1 h) that also starts it.
+     - When it ends: a sound (Beep, Chime, Alarm; ▶ plays it), a big message flashed on
+       the screen, and it can start or stop a tool (AutoClicker, AutoPress, Macro, Screen
+       Finder). "Run the timer N times" (0 = again and again).
+     - The last 10 seconds show tenths and turn red. A hotkey can be set for it.
+ * SCREEN OVERLAYS - your own boxes on top of every window and game (up to 6)
+     - What each one shows, one line each: the stopwatch (00:00:00.000 or 0:00.0), its
+       status (colored), the last lap, the timer, the clock, the date, the running tools
+       (with their counters), a macro variable (live, while the macro runs), your text.
+       Each line can be Big, Normal or Small, with or without its name.
+     - How it looks: font, size, bold, text color, background color (or no background:
+       text only, with a shadow), how visible (%), round corners, space around the text,
+       left / center / right.
+     - Where: a corner, the top center, or Free (x, y). "Move overlays" lets you drag them
+       with the mouse (even click-through ones), then Done.
+     - Click-through: the mouse goes through it (it never gets in the way in a game).
+     - "Only when this window is in front": the overlay shows only over that game.
+     - A live preview on the page. The overlays run in their own small process: the
+       stopwatch and timer count there on their own, so a running overlay costs almost
+       no CPU and the app sends nothing while time passes.
+ * The self-test: the stopwatch with the real F8 keys, an overlay really on the screen,
+   click-through, dragging it in move mode, and the big flash message.
+
+WHAT IS NEW IN STAGE 9.1
+ * AutoClicker: "Delay between the clicks" now sits on the right of "Hold each click for".
+ * AutoClicker got AutoPress's best parts:
+     - Mouse button "Left + Right": both buttons together, or one after another (choose which
+       first, and the wait between them) - like AutoPress's keys together / in order.
+     - The calculator takes the click's own time away, so you get the speed you asked for.
+ * AutoPress got the AutoClicker's best parts:
+     - The keys are a list like the AutoClicker's point list: EACH key has its own hold time
+       and its own wait before the next key (the last one is followed by the interval). ↑
+       moves a key up. Up to 20 keys (was 10). Your old AutoPress settings are kept.
+     - Press type Single / Double / Triple, with "Delay between the presses".
+     - "Pause after a burst of rounds".
+     - The interval starts after a round has ended, and the line under it shows what it
+       adds up to: rounds per second AND key presses per second.
+     - The calculator takes the round's own time away.
+ * Fixed (your Stage 9 self-test): Type() with Caps Lock on. Type now presses the real key of
+   each character (with Shift or AltGr when needed), so games see real keys too, and Caps
+   Lock is taken into account. Characters on no key of your keyboard (letters of another
+   language on an English layout, emoji) are still sent as Unicode.
+ * The self-test: Type with real keys, Left + Right one after another, AutoPress per-key
+   waits and double presses.
+
+WHAT IS NEW IN STAGE 9: TOOL UPDATES AND KEYS
+ * AUTOCLICKER
+     - "Delay between the clicks" (shown for Double and Triple): the time between the 2 or 3
+       clicks of a double / triple click (it was always 15 ms; 15 is still the default).
+     - The interval now starts AFTER a double / triple click (or a held click) has ended,
+       not when it started. The line under the interval shows what it adds up to, like
+       "About 2.6 double clicks per second. Each double click takes 80 ms; the interval
+       starts after it ends." A quick single click still counts from its start, so fast
+       rates stay exact.
+ * ANTIKICKAFK IS GONE (page, F8, Home card). F8 is free; it becomes the stopwatch key in
+   Stage 10. (A macro does the same job: loop: MoveMouse(...) Wait(60s) end.)
+ * EVERY KEY: the app now knows about 170 keys - letters, numbers, F1-F24, left/right Shift,
+   Ctrl, Alt and Windows, the numpad (Num Enter is not Enter, Num * is not *), media and
+   volume keys, browser keys, Print Screen, Pause, Menu and more.
+     - AutoPress "Add key" detects every key, a modifier alone too (press Shift and let go).
+       "Or choose from every key..." lists them all, and your combos.
+     - A key the app does not know (a special key on a gaming keyboard): press it and the
+       app asks for a name. From then on AutoPress and macros know it: Press("Mic Mute").
+     - Names are easy: "Page Up", "page_up" and "PgUp" are the same key; a typo gets
+       "did you mean 'Page Up'?".
+ * SETTINGS > CONFIGURE KEYS
+     - The key test: press any key and it lights up, with its name and how to write it in
+       a macro.
+     - Rename a key: click its name. The new name works in AutoPress and in macros
+       (Press("Jump") for Space). Empty the name to get the old one back.
+     - + Add unknown key: press it, name it.
+     - + Add combo: a name for keys pressed together (Screenshot = Windows + Shift + S),
+       used like one key: Press("Screenshot").
+     - Game mode (🎮, per key or for every key): the key is sent as a hardware scan code.
+       Some games (DirectInput / raw input) ignore keys sent any other way.
+     - Block (⛔ per key, or "Block a combo" like Alt + F4): the app never presses it. A
+       macro that uses it shows an error at once.
+     - Hold time per key: how long a macro holds it when Press(...) gives no time.
+     - Send: presses the key once, 3 seconds later (time to click into another window).
+     - A profile keeps the keys of yours that it uses; loading it on another computer adds
+       them there.
+ * MACRO: Insert > "Key (press it)" writes Press("...") for any key you press. The command
+   list (Export) ends with every key name.
+ * Fixed: Type("ab") typed "AB" when Caps Lock was on (your Stage 8 self-test had Caps Lock
+   on: that was 4 of its 5 failures). The 5th was the self-test's own mistake. The self-test
+   now turns Caps Lock off while it runs (and back on), and tests Type with Caps Lock on.
+ * Keys are now sent with Windows' own SendInput (exact keys, scan codes, extended keys).
+ * The self-test tests the key names with the real keyboard hook, naming an unknown key,
+   game mode, Caps Lock + Type, and the double-click delay.
+
+WHAT IS NEW IN STAGE 8: SMART HELP (Macro)
+ * FUNCTIONS - give a name to some lines and use them anywhere:
+       function ClickAt(Spot):                 ClickAt(750x550)
+           MoveMouse(Spot)                     ClickAt(900x300)
+           LeftClick()
+       end
+       function Double(N):                     X = Double(21)      (X is 42)
+           return N * 2
+       end
+   The values in () belong to the function (they do not change variables outside).
+   A function can be written anywhere at the top level, even below the lines that use it,
+   and it can use itself (at most 200 at once). The editor suggests your functions and
+   shows their values in the help line under the code. Insert > function adds one.
+ * PAUSE / NEXT LINE / CONTINUE - while the macro runs, two new buttons appear next to Stop:
+     Pause (or F10 from any window) stops the macro before its next line (or in the middle
+     of a Wait). The line is marked in amber. "Next line" runs one line and stops again.
+     Continue (or F10 again) goes on. Stop and Esc still work while it is paused. The
+     always parts wait too.
+ * VARIABLES TAB (next to Problems and Log): every variable and its value, live while the
+   macro runs, and the last values after it ends. Colors show a little swatch.
+ * TEST MODE (Run card): the macro runs, but nothing is really clicked, pressed or typed.
+   Every action is written in the Log instead ("Left click at 750x550"). Reading the
+   screen (SearchForImage, CheckPixel, ...) is real, so you see what it WOULD do.
+ * TIPS (💡 in the Problems tab, after the errors and warnings): not mistakes, ways to make
+   the code shorter or clearer - three same lines in a row (use repeat), two Waits in a row,
+   "if X = true:" (just "if X:"), Wait(2000) (Wait(2s) is easier to read), "repeat 1:",
+   the same position written 3 times or more (use a variable), very deep blocks, and a
+   function that is never used. They show only when there are no errors.
+ * Fixed (you found it): a picture's number counted every picture ever added, not its place
+   in the library. Now the number is the place in the list (1, 2, 3 ...). When a picture is
+   deleted, the ones below it move up one number, and your macro code is changed with them
+   (SearchForImage(3) becomes SearchForImage(2)). A line that used the deleted picture's
+   number gets "deleted picture N", so the editor shows the problem at once.
+ * The self-test tests functions, F10 / Next line, Esc while paused and the test mode with
+   the real mouse and keyboard.
+
+WHAT IS NEW IN STAGE 7: BACKGROUND POWER (Macro)
+ * always - checks that run in the background while the rest of the macro runs:
+       always(100).if CheckPixel(960x540, #FF0000):     every 100 ms; when true, the lines
+           LeftClick()                                   inside run (alongside the main code)
+       end
+       always(100):  ...  end                            runs the lines every 100 ms
+       always(100, once).if ...:                         only the first time it is true
+       always(100, interrupt).if ...:                    the main code waits (at its next line,
+                                                         or during a Wait) while these lines run
+       Enemy = Always(200).SearchForImage("Enemy")       a value kept up to date every 200 ms
+   The always parts start when the macro reaches their line and stop when the macro ends.
+   (A tip appears if the macro would end right after them: finish with a loop.)
+ * together: ... end   - every line inside starts at the same time, e.g. hold W while the
+   mouse turns. The block ends when all of them have ended.
+ * lock: ... end       - while these lines run, no always part starts in between.
+ * MoveUntilTouch(target)  - for FPS games: real (raw) mouse movements until the crosshair
+   (the middle of the screen) touches a picture or a color. It measures how much your game
+   turns and corrects itself. Add the word mouse to move the pointer itself onto the target
+   instead (for normal windows): MoveUntilTouch("Play button", mouse).
+ * Windows: WindowActive("Roblox"), WindowExists("Notepad"), FocusWindow("Roblox"),
+   WaitForWindow("Notepad", 10000) and Window.Title (the title of the window in front).
+   A title matches when it contains the text; upper/lower case does not matter.
+ * Clipboard: SetClipboard("text") and Text = GetClipboard().
+ * The self-test tests all of it on your computer too.
+ * Fixed: the self-test's "Insert > Position (F9)" picked the wrong menu item after
+   Stage 6 added "Picture (new)" at the top of the menu (the app itself was fine).
+
+WHAT IS NEW IN STAGE 6: PICTURES AND COLORS
+ * IMAGE LIBRARY (sidebar): the pictures your macros look for.
+     - "Take from the screen": drag a rectangle around something. "Add picture files...",
+       or drop picture files on the page.
+     - Every picture has a name (click it to rename) and a number. "Find now" looks for it
+       on the screen right away (the window steps aside for a moment). "Copy code" copies
+       SearchForImage("name").
+     - Renaming a picture also changes its name in your macro code.
+     - A macro profile keeps the pictures it uses inside it: load it on another computer
+       and the pictures come back into the library.
+ * NEW MACRO COMMANDS (group "Screen" in the Insert menu):
+       Found = SearchForImage("Play button")              a found spot, or false
+       Found = WaitForImage("Play button", 5000)          waits up to 5 s for it
+       Found = SearchForColor(#FF8800)                    the middle of that color
+       Found = WaitForColor(#FF8800, 3000)
+       C = GetPixelColor(750x550)
+       if CheckPixel(750x550, #FF8800, 10):               10 = how far off it may be
+   All of them can look only in a part of the screen: SearchForImage("Play", 0x0, 960x540).
+   SearchForImage and WaitForImage have accuracy (85 by default, 1-100, higher = stricter).
+   A found spot works like a position: MoveMouse(Found), Found + 20x0, Found.X, and
+   "if Found:" is true when something was found.
+ * The editor checks picture names while you type ("There is no picture "Buton". Did you
+   mean "Button"?").
+ * Insert menu: "Picture (new)" takes a picture from the screen, asks for a name and writes
+   the code that waits for it and clicks it. The library's pictures are in the menu too.
+ * SMART RECORDING (Record card > Options > "Pictures of clicks (smart)", off by default):
+   each click also takes a small picture of what you clicked. The recorded macro waits for
+   that picture and clicks it wherever it is then, even if the window moved.
+ * Searching is fast: the same code as Screen Finder, and while waiting it skips the
+   search when the screen did not change at all.
+
+WHAT CHANGED IN 5.0.1 (from your Stage 5 report: 36 passed, 1 failed)
+ * The one failure was the self-test itself: it dragged the gap 100 px, but the Code card
+   now has more buttons, so it stops at its smallest width a little earlier. The test drags
+   60 px now. Recording, playback and the Insert pick all passed with the real mouse.
+ * The right side of the Macro page no longer runs off the bottom of a normal-size window:
+   Once / Times / Loop sit in the Run card's title row, and the recording options fold
+   away behind one line ("Movement · Clicks · Keys · Pauses - Options"). If the window is
+   very short, that column scrolls instead of cutting off Profiles.
+ * After a recording, the bottom line says "Recorded N actions" (it kept showing
+   "Recording. F2 stops it" for a few seconds).
+
+WHAT IS NEW IN STAGE 5 (Macro page)
+ * RECORD: press F2 (or the Record button), do things with the mouse and keyboard, press
+   F2 again (Esc also stops). The code is written for you:
+     - mouse movement -> a few MoveMouse(position, speed) lines (the path is simplified,
+       the speed is how fast you moved)
+     - clicks -> LeftClick(), double clicks -> LeftClick(2, ...), dragging -> MouseDown /
+       MoveMouse / MouseUp, the wheel -> Scroll(n)
+     - typing -> Type("hello"), shortcuts -> Hotkey("Ctrl+C"), single keys -> Press("Enter"),
+       a key held while you do other things -> KeyDown / KeyUp
+     - the pauses -> Wait(ms)
+   The Record card chooses what is recorded (movement, clicks, keys, typing as Type(...),
+   pauses) and can minimize the window while recording. The app's own hotkeys (F2, F4,
+   F6..., Esc) and clicks on AutoKit itself are never recorded.
+   If you changed the code since the last recording, it asks: Replace, Paste at end,
+   Copy or Cancel. Ctrl+Z brings the old code back after Replace.
+ * INSERT menu (button "Insert" or search it): every command with what it needs and an
+   example, the blocks (if, repeat, while, loop...), and three picks from the screen:
+   Position (press F9 over a spot), Area (drag a rectangle), Color (click a pixel).
+   Type to search, arrows + Enter to insert. A command is inserted with its values
+   selected, so you just type over them.
+ * EXPORT COMMAND LIST (at the bottom of the Insert menu): a text file with the whole
+   language - every command, its values and an example, the blocks and the rules -
+   written for people and for AI. Give it to an AI with what you want, and it can write
+   the macro for you.
+ * While typing: suggestions for commands, keywords and your own variables (Enter or Tab
+   takes one, Esc closes, Ctrl+Space shows them). The line under the editor shows what
+   the command at the cursor needs, with the current value in bold.
+ * Editor keys: Ctrl+/ turns lines into notes and back, Ctrl+D copies a line,
+   Alt+Up / Alt+Down move lines.
+ * Fixed from the 4.5 self-test: "Select area on screen" now starts the area exactly where
+   you pressed the mouse (it was a few pixels off when the mouse moved fast).
+
+WHAT WAS NEW IN 4.5
+ * AutoClicker, AutoPress, AntiKickAFK, Screen Finder and Screen Info moved to the new
+   window. Same features, same engines, same settings and profiles as before.
+ * Picking with F9 (a click spot, the points of a point list): the button shows where
+   the mouse is while you move it, and Esc cancels.
+ * AutoClicker and AutoPress: Hold mode (it runs only while the hotkey is held).
+ * AutoPress: "Add key" then press the key; keys that are app hotkeys (like Esc) are
+   refused, with the reason.
+ * Screen Finder: "Choose image..." keeps a copy of the picture in data/images, so it
+   still works if you move or delete the original. A small preview shows which picture
+   is chosen. The small color box next to the color opens a color picker.
+ * "Select area on screen" and "Pick from screen" use the same see-through layer as
+   before (right-click or Esc cancels).
+ * Screen Info reads the mouse only while its page is open (no CPU otherwise).
+ * A hotkey that cannot start a tool (for example "Fixed spot: pick a spot first")
+   now tells you at the bottom of the window, whatever page is open.
+ * The self-test opens a small target window and checks each tool with the real mouse
+   and keyboard: AutoClicker clicks it (F9 pick, Toggle and Hold), AutoPress types
+   into it, AntiKickAFK jiggles, Screen Info reads it, the picking layer is dragged for
+   real, and Screen Finder finds its color, minimizes the window and clicks it.
+
+WHAT IS NEW IN 4.4
+ * The window is now drawn by Chromium instead of CustomTkinter. Resizing the window
+   and the cards should be as smooth as in Chrome. (CustomTkinter needed 46-52 ms for
+   one layout of the Macro page; the new self-test measures the frames on your PC.)
+ * Cards resize like windows: drag the gap next to a card (only that card and its
+   neighbor change), or a corner to change width and height together. Double-click
+   a gap to reset it. Settings > Cards > "Reset all pages" resets everything.
+ * The Macro page in the new window: colored code with line numbers, live check,
+   problems with a click-to-jump list, the running line highlighted, Log, Profiles,
+   Once / Times / Loop, F4 to start and stop, Esc stops everything.
+ * The engine did not change (clicks, keys, the macro language, hotkeys, Screen
+   Finder). Your settings, code and profiles are kept.
+ * Moving the other tools to the new window is the next step, one page at a time.

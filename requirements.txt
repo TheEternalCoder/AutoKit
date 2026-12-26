@@ -1,0 +1,19 @@
+# AutoKit V2 - install with:  pip install -r requirements.txt
+pynput>=1.7
+pillow>=10.0
+opencv-python
+numpy
+mss
+# the Detector: the microphone and recorded sounds (about 1 MB)
+soundcard
+# Windows' own Share window (about 1 MB; without it, "Copy file" and "Save as" still work)
+winrt-Windows.ApplicationModel.DataTransfer.Interop; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Storage; sys_platform == "win32" and python_version >= "3.11"
+# the text finder: Windows' own text reader (Screen Finder "A text", FindText ..., about 1 MB)
+winrt-Windows.Media.Ocr; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Graphics.Imaging; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Globalization; sys_platform == "win32" and python_version >= "3.11"
+
+# optional: pywebview draws the window itself (it needs pythonnet, which does not work on
+# every Python version). Without it, AutoKit opens in Microsoft Edge's app mode (the same look).
+#   pip install pywebview pythonnet

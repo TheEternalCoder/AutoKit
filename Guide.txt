@@ -1,0 +1,359 @@
+AutoKit V2 - the guide (version V2.5.0)
+=======================================
+AutoKit clicks, presses keys, finds things on the screen and runs macros for you - in
+games and in any app. Everything is in one window, and every tool also has a hotkey
+that works from any window, games too.
+
+Made by TheEternalCoder - https://github.com/TheEternalCoder/AutoKit
+Free for non-commercial use, with credit (CC BY-NC-SA 4.0): see LICENSE.txt.
+
+There are two versions:
+  AutoKit V2         this one: every tool, the macro language, the Detector ...
+  AutoKit V1 basic   the basic one: AutoClicker, AutoPress, AntiKickAFK and Screen
+                     Finder in small windows (its own download)
+Each one comes as an app (one .exe file) and as source code (this folder).
+
+
+THE APP (AutoKit_V2.5.0_App.exe)
+--------------------------------
+ Double-click it and click Install. After a few seconds AutoKit opens. From then on you
+ start it from the Start menu or the desktop. It needs Windows 10 or 11 and Microsoft Edge
+ (both come with Windows), and no admin rights. Windows may say "Windows protected your PC"
+ the first time, because the app is not signed (signing costs money every year): click
+ "More info", then "Run anyway".
+ * A new version: AutoKit shows a note when there is one. Click "Update now": it downloads
+   the new version from GitHub, checks it, installs it and opens again. Or run the new .exe
+   yourself. Your data stays.
+ * Start with Windows (Settings > Start and sounds): AutoKit then waits as the small icon next
+   to the clock. The hotkeys work, and a click on the icon opens the window. The X of the
+   window closes AutoKit completely, until the next start of Windows.
+ * Uninstall: in AutoKit's Settings > About, or in Windows' Settings > Apps. A small window
+   asks if you want to save something first (everything, or only your macros and profiles).
+   Then the app and everything it saved are deleted.
+ * AutoKit V1 basic is not installed: its .exe just runs.
+
+
+FROM THE SOURCE CODE (this folder) - install once
+-------------------------------------------------
+ 1. Python 3.10 or newer from python.org (AutoKit is tested with 3.14). When you
+    install it, tick "Add python.exe to PATH".
+ 2. In a terminal, in this folder:   pip install -r requirements.txt
+ Build App.bat makes AutoKit_V2.5.0_App.exe from this folder (with PyInstaller) and checks it.
+
+
+START
+-----
+ Run AutoKit.bat     starts AutoKit (no terminal window stays open)
+ AutoKit.pyw         the same, with a double-click
+ Run SelfTest.bat    tests AutoKit on your PC with the real mouse and keyboard (about 5
+                     minutes; close games first, and do not touch the mouse or
+                     keyboard). The report is saved in data/selftest_web_report.zip.
+ Build App.bat       makes AutoKit_V2.5.0_App.exe (one file to share), and checks it
+ The first start shows a short tour. Settings > About > "Show the tour again".
+ The button at the top left shows only the icons of the tools, or their names too.
+
+
+THE TOOLS (the sidebar)
+---------
+ Home           what runs, a switch for every tool, your stats, the last runs, and a
+                chart of the last 31 days
+ AutoClicker    clicks: left / right / middle / left + right, single, double or triple, at
+                the mouse, at a fixed spot or at a list of points, random variation in the
+                time and the spot, bursts, hold mode, stop after N clicks or a time
+ Macro          drag blocks, write the steps as simple code, or record them; several
+                macros in tabs, each with its own hotkey; 8 ready examples (Anti-AFK,
+                fishing with a sound, speedrun splits ...); test mode; pause and step
+                line by line
+ AutoPress      presses up to 20 keys or combos in order, each with its own hold and
+                wait time; game mode (scan codes) for games that ignore normal keys
+ Screen Finder  finds a picture or a color on the screen and clicks it, presses a key,
+                moves the mouse there (smooth or teleport, or "until it touches" for FPS)
+ Screen Info    the mouse position and the color under it, live; your screens
+ Detector       "when this happens, do that": 20 things to watch for (a picture, a
+                color, a sound, a window, a key, a time, a program, a new file, the
+                clipboard, the internet, the CPU, the battery, a Discord message, the app
+                itself ...) and 13 things to do. The Test button shows what a detector
+                sees right now. A color can be typed or pasted in any form: #FF8800,
+                rgb(255, 136, 0) or 255, 136, 0 (also what Screen Info copies).
+ Timing         a stopwatch (laps, history), a timer, and screen overlays that stay on
+                top of games (they show the time, the tools, your macro's values ...)
+ Image Library  the pictures that Screen Finder, the Detector and macros look for
+
+
+HOTKEYS (from any window; change any of them in Settings > Hotkeys)
+-------
+ F6  AutoClicker        F7  AutoPress          F3  Screen Finder
+ F4  Macro              F2  record a macro     F10 pause a macro / go on
+ F11 Detector           F9  pick a spot or a color
+ F8  stopwatch start / pause   (Shift+F8 a lap, Ctrl+F8 reset)
+ Esc stop everything (the emergency stop)
+
+
+MACROS: BLOCKS OR CODE
+----------------------
+ The Macro page has a switch: Code | Blocks. It is the same macro both ways.
+ * Blocks: drag a block from the list on the left into your macro, or click it to add it.
+   Change its fields. Drag a block to another place; drag it onto the list to delete it.
+   The small ▾ of a field shows what else can stand there (a random number, "... and ...",
+   where the mouse is). Right-click a block for more: duplicate, turn off, add a note.
+   Keys: Delete, Ctrl+D (copy), Alt+Up / Alt+Down (move), Ctrl+Z / Ctrl+Y.
+ * Several macros: the + next to the tabs makes a new one. Click the open tab once more
+   for its name, its own hotkey and its Versions (the last 20 states of its code).
+ * Below the macro: the problems, the variables and the log. Click one of these words to
+   open it, click it again to close it, and drag its top edge to make it bigger.
+ * Full size: your macro gets the whole screen. The same button goes back.
+ * Save / Share: the code as a file (Name.akc), and the profiles of the Macro page.
+ * Copy for AI: your code, what is wrong with it and the whole language as one text.
+
+
+THE MACRO LANGUAGE
+------------------
+ The Macro page's "Language .txt" button saves the whole language as a text file where
+ you choose: the rules, every command with an example, the examples and the key names.
+ Read it, or give it to an AI with what you want, and it can write the macro for you.
+ A taste:
+     loop:
+         Spot = WaitForImage("Play button", 10s)
+         if Spot:
+             MoveMouse(Spot)
+             LeftClick()
+         end
+         Wait(Random(800, 1500))
+     end
+
+
+DISCORD MESSAGES (the Detector's "A Discord message arrives")
+----------------
+ AutoKit reads the messages through a Discord bot of your own (free, about 5 minutes):
+  1. Open the Discord Developer Portal (https://discord.com/developers/applications) and
+     click New Application. Give it a name, like AutoKit.
+  2. Click Bot on the left. Under Privileged Gateway Intents, turn on Message Content
+     Intent, and click Save Changes.
+  3. On the same page, click Reset Token, then Copy. In AutoKit: the detector's
+     "Set up the bot...", paste the token, Save.
+  4. In AutoKit, click "Add it to a server" (it shows up next to the bot's name after
+     Save) and choose your server. (You can add a bot only to a server where you may
+     manage the server, like your own.)
+ Then choose the server, the channels, who wrote it, what its text has and what it must
+ have (a picture, a file, a link, a mention of the bot). Empty: every message the bot
+ sees. In the actions, {message}, {author}, {channel}, {server}, {link} and {picture}
+ become the message's text, who wrote it and so on, and "Answer in Discord" answers it.
+ * A big server's announcement channel: click "Follow" in Discord and send it to a
+   channel of your own server. Its messages come from a bot there: leave "From" on
+   "anyone (also bots)".
+ * Whoever can write in these channels can make the detector fire. For actions on your
+   PC, put your own name in "Only from these names".
+ * The token is like a password: AutoKit keeps it only on this computer (not in a
+   profile, a backup or the log). If somebody got it: Reset Token, and put in the new one.
+ * AutoKit's own messages (its bot and its webhook link) never make a detector fire.
+
+
+THE WEB PAGE (a hidden web browser)
+-----------------------------------
+ AutoKit has its own web browser: Microsoft Edge with no window. It never moves your
+ mouse or uses your keyboard, and your own browser is not touched. Write an address on
+ the Web page and click Open: a small live picture shows the website. Click on the
+ picture to click in the website, then type to type into it (Enter, Tab, the arrows and
+ Ctrl+V work too); the wheel scrolls. "Copy as macro code" gives you WebOpen("...").
+ * It has none of your sign-ins and no history, and it forgets everything when it
+   closes: with Close, or by itself after 5 minutes without use.
+ * Macros: WebOpen, WebHas, WaitForWebText, WebText, WebNumber, WebClick, WebType,
+   WebSelect (a list box), WebPress, WebScroll, WebBack, WebReload, WebURL, WebTitle,
+   WebCount, WebFindImage, WebWaitForImage, WebClickAt, WebScript, WebScreenshot,
+   WebTakePicture (into the Image Library), WebClose. A macro uses the same page: watch
+   it on the Web page. In test mode, clicks and typing in the website are only written
+   in the Log.
+     WebOpen("https://www.example.com/item")
+     if WaitForWebText("In stock", 2h, 5m):
+         DiscordSend("It is back in stock!", "web")
+     end
+ * Detectors that check a website every few minutes: "A website shows a text" (it shows
+   a text, no longer shows it, or changes), "A number on a website goes up or down" (like
+   a price: below or above a number, or it changes; {number} is the number) and "A
+   picture shows up on a website". In their actions, {url} and {title} become the
+   website's address and title.
+ * The action "Use the hidden browser" opens a website, clicks a text or button, types,
+   presses a key or loads it again - in the detector's own website, or else in the Web
+   page's. "Take a picture" and Discord messages can have a picture of the website.
+ * Be fair to websites: check every few minutes, not every second. Many websites do not
+   allow robots, and some show a "Are you a human?" check: AutoKit does not answer it.
+
+
+THE TEXT FINDER (Windows' own text reader)
+------------------------------------------
+ AutoKit can find a text on the screen, like a button's name or "Victory". It uses the
+ text reader that is part of Windows 10 and 11: it works without the internet, nothing is
+ sent anywhere, and there is nothing to install. Upper and lower case do not matter, small
+ reading mistakes are fine, and AutoKit's own window is never read.
+ * Screen Finder: "What to find" > "A text". Then click it, press a key ...
+ * Detector: "A text shows up on the screen (or goes away)". "Click" > "where it was
+   found" clicks the text; {text} becomes the line it is in.
+ * Macros: FindText, WaitForText, WaitForTextGone, ReadText and ReadNumber:
+     Spot = WaitForText("Play", 30s)
+     if Spot:
+         MoveMouse(Spot)
+         LeftClick()
+     end
+     Coins = ReadNumber(1500x20, 1900x80)
+ * Small text is read best in a small area (it is read at twice its size there).
+ * "Windows can read no language yet": add a language in Windows Settings > Time &
+   language > Language & region (English has text reading).
+
+
+PICTURES (screenshots)
+----------------------
+ * Detector action "Take a picture": of the screen, an area, the window in front or the
+   website; it is saved in the folder "screenshots" (Settings > About > Open the data
+   folder), in the Image Library (with a name; the next one replaces it, or gets a new
+   name), or both.
+ * Discord messages (and answers) can have a picture of the screen, an area, the window
+   in front or the website.
+ * Macros: Screenshot and WebScreenshot save a file (they give back its path, and
+   DiscordSend("Look", File) sends it); TakePicture and WebTakePicture put a picture in
+   the Image Library, where it can be used at once.
+
+
+MACRO COMMANDS FOR EVERYTHING
+-----------------------------
+ A macro can use (nearly) everything the app can do:
+ * The tools: ToolStart("AutoClicker", "My profile"), ToolStop, ToolRunning,
+   WaitForToolEnd, LoadProfile, StopEverything.
+ * Detectors: DetectorAddPicture, DetectorAddKey, DetectorAddTime ... (one for each kind;
+   they stay on the Detector page and run the code you give in do), DetectorRemove,
+   DetectorExists, DetectorAddWebsite, DetectorAddWebNumber, DetectorAddWebPicture,
+   DetectorAddText, and DetectorStart, DetectorOn ... as before.
+ * What detectors watch for, right in the macro: WaitForImageGone, WaitForPixel,
+   WaitForWindowClose, WaitForWindowActive, WaitForProgram, WaitForProgramClose,
+   WaitForIdle, WaitForInput, WaitForClipboard, WaitForOnline, WaitForOffline,
+   WaitForTime, MicLevel, WaitForMic ...
+ * Discord: DiscordSend, WaitForDiscordMessage, DiscordMessage, DiscordReply.
+ * The clock and the Timing page: Clock, Hour, Minute, Weekday, Date, TimerSet,
+   TimerRunning, StopwatchRunning, StopwatchLaps.
+ * Pictures: TakePicture (into the Image Library) and Screenshot (see PICTURES).
+ * Websites: WebOpen, WebHas, WaitForWebText ... (see THE WEB PAGE).
+ * Text on the screen: FindText, WaitForText, ReadText ... (see THE TEXT FINDER).
+ Every command, with an example, is in the Macro page's "Language .txt".
+
+
+AFK MODE (a card on the AutoClicker and AutoPress pages)
+--------
+ For when you are away: the tool works only while the window you choose is in front (it
+ waits while another window is), it can keep the PC awake, and when you come back it
+ tells you what it did.
+
+
+PROFILES, FILES AND SHARING
+---------------------------
+ A profile keeps the settings of a tool under a name (the Profiles card on its page; on the
+ Macro page: Save / Share), together with the pictures, recorded sounds and keys it uses.
+ * Save         keeps it here in AutoKit.
+ * Save as...   saves it as a file where you want.
+ * Share...     opens Windows' Share window: choose an app (WhatsApp, mail ...) and a person.
+                Windows and your apps decide which apps are there.
+ * Copy file    copies the file. Press Ctrl+V in a chat (Discord, WhatsApp, a mail ...).
+ * Import...    opens a file. You can also drop it on the window, or double-click it in its
+                folder (when AutoKit is installed). First you see what is in it and what it
+                can do. Nothing in it starts by itself. Only open files from people you
+                trust, and read a macro before you start it.
+ Your Discord link and your other settings are never in a file.
+ The ending of a file says what it is:
+   .aka  AutoClicker      .akp  AutoPress      .akf  Screen Finder      .akd  Detector
+   .akm  Macro (the code with Once / Times / Loop)
+   .akc  only the code of a macro: a plain text, Notepad can open it too
+   .autokit  a profile from AutoKit V2.1
+
+
+DISCORD (the Detector's "Send a Discord message")
+-------
+ In Discord: the settings of your channel > Integrations > Webhooks > New Webhook > Copy
+ Webhook URL. Paste it into the action once. The link is like a password: AutoKit keeps
+ it only on your PC (private.json in the data folder), never in a profile or in the log.
+
+
+SETTINGS
+--------
+ The links at the top go to the parts of this page.
+ Appearance   6 themes (Dark, Midnight, Nord, Light, Sand, Same as Windows), 7 accent
+              colors
+ Start and sounds   Start with Windows, the tray icon, and a short sound when a tool
+              starts and when it stops (good for games in full screen)
+ Screens      "the whole screen" = the main screen or all screens (for searches with
+              no area)
+ Hotkeys      every hotkey in one list: change, clear, or put back
+ Configure keys   rename keys, add keys the app does not know, game mode per key,
+              keys and combos that AutoKit must never press
+ Games where AutoKit stays off   while one of them is in front, no tool runs
+ Backup       "Save a backup..." puts everything into one .zip file (settings, macros,
+              profiles, pictures, statistics; not the Discord link). "Load a backup..."
+              replaces everything in AutoKit with what is in such a file. AutoKit opens
+              again by itself, and for one day you can undo it
+ About        the version, your data folder, the tour, "Tell me when a new version is
+              out" (it asks GitHub once a day; it sends nothing about you, and it
+              downloads nothing by itself), and "Uninstall AutoKit..."
+
+
+YOUR DATA
+---------
+ Everything you make is kept in one folder: settings, macros and profiles, pictures,
+ recorded sounds, stats, the stopwatch history, logs. Settings > About shows where, and
+ its "Open the data folder" button opens it.
+   The app:              AppData\Roaming\AutoKit   (type %APPDATA%\AutoKit in Explorer)
+   The source code:      the "data" folder in this folder
+ The app itself is in AppData\Local\Programs\AutoKit.
+ * To update the app: click "Update now" in the note, or run the new .exe - your data stays
+   where it is.
+ * To move to another PC: Settings > Backup > "Save a backup..." here, and "Load a
+   backup..." there.
+ * To update the source code: extract the new version, then copy your old "data" folder
+   into it.
+ * To start fresh: delete that folder.
+ * If something goes wrong, the details are in its logs/app.log.
+
+
+IF SOMETHING DOES NOT WORK
+--------------------------
+ * A game ignores the keys: switch on game mode for the key (AutoPress, or Settings >
+   Configure keys). Some games also need AutoKit to run as administrator.
+ * A game ignores the mouse moving: use "Smooth" moves, or "By pixels (FPS)" for FPS games.
+ * A detector does not fire: open it and click Test. It says what it sees right now.
+ * A website does not open on the Web page: the reason is under the address. A website
+   that wants you to sign in or to prove that you are a human cannot be used by a
+   macro; open it in your own browser.
+ * The microphone or a recorded sound does not work: pip install soundcard
+ * Windows or an antivirus warns about the .exe: it is not signed, and it uses the
+   keyboard and mouse like any auto clicker does. The source code is all here to read;
+   or run AutoKit from the source code instead.
+ * Run SelfTest.bat and look at the report: it says what failed and why.
+
+
+FAIR PLAY
+---------
+ Many online games do not allow auto clickers and macros, and can ban an account for
+ them. Use AutoKit where it is allowed (single-player games, your own games, work and
+ everyday tasks). You are responsible for how you use it. Settings > "Games where AutoKit
+ stays off" helps: put a game there, and no tool runs while it is in front.
+
+
+FOLDERS
+-------
+ core/      the engine: settings, hotkeys, keys, inputs, the screen (vision), sound, the
+            hidden web browser (hiddenweb.py),
+            the tools' engines, and macro/ (the macro language)
+ webapp/    the Python side of the window: the controller, the tools, the Detector,
+            Timing, the tray, the local connection to the page
+ webui/     the window itself: HTML, CSS and JavaScript, and the icon
+ screenshots/  the pictures on the project page (README.md)
+ setup_app.py  installs and uninstalls the app (it is in AutoKit_V2.5.0_App.exe)
+ selfcheck.py  the check of the .exe ("Build App.bat" runs it)
+ The history of version 2, stage by stage: CHANGES.txt
+
+
+LICENSE AND CREDIT
+------------------
+ AutoKit is made by TheEternalCoder and shared under CC BY-NC-SA 4.0 (LICENSE.txt):
+ you may use it, share it and change it, and make your own app from it, if you
+ * give credit: "Based on AutoKit by TheEternalCoder", with a link to the project
+   (in your app, for example on its About page, and in its description),
+ * do not sell it or use it to make money (that needs TheEternalCoder's permission:
+   ask on the project page, in "Issues"),
+ * share your version under the same license.
