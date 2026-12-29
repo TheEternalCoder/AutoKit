@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "AutoKit"
-VERSION = "V2.5.0"
+VERSION = "V2.5.1"
 SETUP_EXE = f"AutoKit_{VERSION}_App.exe"     # the file that people download ("Build App.bat" makes it)
 AUTHOR = "TheEternalCoder"
 PROJECT_URL = f"https://github.com/{AUTHOR}/AutoKit"

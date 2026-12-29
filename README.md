@@ -20,7 +20,7 @@
 
 | | The app | The source code (Python) |
 |---|---|---|
-| **AutoKit V2.5.0** (the newest) | [AutoKit_V2.5.0_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.0/AutoKit_V2.5.0_App.exe) | [AutoKit_V2.5.0_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.0/AutoKit_V2.5.0_Source.zip) |
+| **AutoKit V2.5.1** (the newest) | [AutoKit_V2.5.1_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.1/AutoKit_V2.5.1_App.exe) | [AutoKit_V2.5.1_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.1/AutoKit_V2.5.1_Source.zip) |
 | **AutoKit V1 basic** (small and simple) | [AutoKit_V1_Basic_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.0/AutoKit_V1_Basic_App.exe) | [AutoKit_V1_Basic_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.0/AutoKit_V1_Basic_Source.zip) |
 
 Needs **Windows 10 or 11**. Double-click the file and click **Install**; after a few seconds AutoKit opens. It needs no

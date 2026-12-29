@@ -3414,6 +3414,77 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
             site.server_close()
     part("the new things in 2.5", new_in_25)
 
+    def new_in_251():
+        """V2.5.1: a hidden Edge that was left over (an AutoKit that crashed, or an Edge that started itself once
+        more without AutoKit seeing it) is closed at the next start: one that tells its DevTools address, and one
+        that does not (found by Edge's message window). The pages of the hidden browser are private."""
+        import subprocess
+        from core import hiddenweb
+        exe = hiddenweb.find_browser()
+        if not exe:
+            check("a hidden Edge that was left over is closed at the next start", False, "Microsoft Edge was not found")
+            return
+        left = []
+
+        def leftover(name, debug):
+            folder = Path(tempfile.gettempdir()) / (hiddenweb.PREFIX + name)
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir()
+            args = [exe, "--headless=new", f"--user-data-dir={folder}", "--no-first-run", "--no-default-browser-check",
+                    "--disable-extensions", "--disable-sync", "--disable-component-update", "about:blank"]
+            if debug:
+                args.insert(2, "--remote-debugging-port=0")
+            if sys.platform != "win32" and hasattr(os, "geteuid") and os.geteuid() == 0:
+                args.insert(1, "--no-sandbox")           # (Linux as root: the tests of this self-test)
+            proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            left.append((folder, proc))
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not (folder / ("DevToolsActivePort" if debug else "Local State")).exists():
+                time.sleep(0.2)
+            time.sleep(1.5)
+            return folder, proc
+
+        def ended(proc, folder):
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                pass
+            for _ in range(20):
+                if not folder.exists():
+                    break
+                time.sleep(0.2)
+            return proc.poll() is not None and not folder.exists()
+
+        age = hiddenweb._age
+        try:
+            f1, p1 = leftover("self-test left 1", True)
+            f2, p2 = leftover("self-test left 2", False)
+            hiddenweb._age = lambda p: 600.0               # (as if they were made 10 minutes ago)
+            n = hiddenweb.clean_leftovers()
+            hiddenweb._age = age
+            one = ended(p1, f1)
+            check("a hidden Edge that was left over is closed at the next start (it tells its DevTools address)", one,
+                  f"closed: {n} | it runs: {p1.poll() is None} | folder left: {f1.exists()}")
+            two = ended(p2, f2)
+            check("... and one that does not tell it (found by Edge's message window)", two,
+                  f"it runs: {p2.poll() is None} | folder left: {f2.exists()}", warn=True)
+            tab = ctl.web.tab("main")
+            browser = ctl.web._browser
+            targets = browser.cdp.call("Target.getTargets")["targetInfos"]
+            mine = [t for t in targets if t.get("targetId") == tab.target]
+            check("the pages of the hidden browser are private (like InPrivate)",
+                  browser.context is not None and bool(mine) and mine[0].get("browserContextId") == browser.context,
+                  f"context: {browser.context} | Edge started itself once more: {browser.again}")
+        finally:
+            hiddenweb._age = age
+            ctl.web.close()
+            for folder, proc in left:
+                if proc.poll() is None:
+                    proc.kill()
+                shutil.rmtree(folder, ignore_errors=True)
+    part("the new things in 2.5.1", new_in_251)
+
     # -- a copy of AutoKit with data of its own: a backup is loaded and AutoKit opens again by itself, and the start with Windows
     def copy_of_autokit(settings) -> Path:
         top = Path(tempfile.mkdtemp(prefix="bat_selftest_copy_")).resolve() / "AutoKit"

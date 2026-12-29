@@ -3,6 +3,21 @@ AutoKit - the history of version 2
 Version 2 was built stage by stage, each one tested on a real Windows PC with the
 self-test. This is what each stage added (newest first). The guide is in Guide.txt.
 
+V2.5.1 - THE HIDDEN BROWSER STARTS ON EVERY PC
+FIXED
+ * On some PCs the Web page said "The hidden browser stopped right after its start (code
+   0)". Edge ended at once and started itself once more through Windows (it does this,
+   for example, when the program that starts it has compatibility settings of Windows or
+   runs as administrator), and AutoKit did not wait for that new Edge. Now Edge gets no
+   compatibility settings from AutoKit, and if Edge still starts itself once more,
+   AutoKit waits for it and uses it.
+ * Those extra hidden Edge copies kept running in the background. AutoKit closes the ones
+   that were left over when it starts, and its own when it closes.
+NEW
+ * The pages of the hidden browser are private (like InPrivate): websites do not get the
+   Microsoft account that Edge may connect to a new profile.
+ * The self-test checks this too ("the new things in 2.5.1").
+
 V2.5.0 - THE TEXT FINDER, PICTURES EVERYWHERE, AND MORE FOR WEBSITES
 NEW
  * The text finder: AutoKit finds a text on the screen with Windows' own text reader (no

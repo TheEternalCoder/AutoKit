@@ -1,10 +1,10 @@
-"""AutoKit_V2.5.0_App.exe --check: does the built .exe have everything it needs?
+"""AutoKit_V2.5.1_App.exe --check: does the built .exe have everything it needs?
 
 "Build App.bat" runs it right after building. It does not open the window: it checks that
 every part of the app and every library loads inside the .exe, that the page files are in
 it, that the data folder can be written, that a helper process starts and answers, and
 that Microsoft Edge is there, that the hidden web browser starts and that Windows' text reader
-works. The result goes into a text file next to the .exe ("AutoKit_V2.5.0_App check.txt");
+works. The result goes into a text file next to the .exe ("AutoKit_V2.5.1_App check.txt");
 the exit code is 0 when everything is fine.
 
 From the source files:  python main_web.py --check [--out FILE]
@@ -189,10 +189,10 @@ def run(out: str | None = None) -> int:
     def hidden_web():                # V2.4.0: the Web page, the Web commands and the website detector
         from core import hiddenweb
         web = hiddenweb.Web(idle=60)
-        folder = None
+        folder, private, again = None, False, False
         try:
             tab = web.tab()
-            folder = web._browser.folder
+            folder, private, again = web._browser.folder, web._browser.context is not None, web._browser.again
             got = tab.js("6 * 7")
             if got != 42:
                 raise RuntimeError(f"it answered {got!r} to 6 * 7")
@@ -202,7 +202,9 @@ def run(out: str | None = None) -> int:
             if folder is None or not folder.exists():
                 break
             time.sleep(0.2)
-        return "it starts with no window, answers and closes" + (" (its temporary folder is left)" if folder is not None and folder.exists() else "")
+        return ("it starts with no window, answers and closes" + ("" if private else " (no private context)")
+                + (" (Edge started itself once more)" if again else "")
+                + (" (its temporary folder is left)" if folder is not None and folder.exists() else ""))
 
     def text_reader():               # V2.5.0: Screen Finder "A text", FindText ..., the detector "A text shows up"
         from core import ocr

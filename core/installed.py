@@ -71,14 +71,25 @@ def shortcut_places() -> dict:
     return out
 
 
+def child_env() -> dict:
+    """The environment for another program: without PyInstaller's settings for AutoKit itself, and without
+    AutoKit's compatibility settings of Windows (__COMPAT_LAYER, for example for blurry or scaled windows):
+    the other program gets only its own. (Edge does not accept such a setting from the program that starts
+    it: it starts itself once more through Windows, without it.)"""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("_PYI", "_MEI", "TCL_", "TK_")) and k.upper() != "__COMPAT_LAYER"}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def start_program(command, folder: str, **more):
     """Starts another program. An .exe made with PyInstaller has its libraries in its own folder: the
-    other program must not look for its libraries there."""
+    other program must not look for its libraries there (and see child_env)."""
     import subprocess
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI", "TCL_", "TK_"))}
-    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    env = child_env()
     if not IS_WINDOWS:
-        return subprocess.Popen(command, cwd=folder, env=env, close_fds=True)
+        more.pop("creationflags", None)
+        return subprocess.Popen(command, cwd=folder, env=env, close_fds=True, **more)
     import ctypes
     kernel = ctypes.WinDLL("kernel32")
     mine = ctypes.create_unicode_buffer(4096)

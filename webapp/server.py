@@ -259,9 +259,10 @@ def open_app_window(url: str, profile_dir: Path, place=("--window-size=1180,780"
     args = [exe, f"--app={url}", f"--user-data-dir={profile_dir}", *place,
             "--no-first-run", "--no-default-browser-check", "--disable-sync",
             "--disable-features=Translate,msEdgeSidebarV2,msHubApps"]
+    from core import installed
     if sys.platform != "win32":
-        return subprocess.Popen(args)
+        return subprocess.Popen(args, env=installed.child_env())
     import ctypes
-    proc = subprocess.Popen(args, creationflags=subprocess.CREATE_NO_WINDOW)
+    proc = subprocess.Popen(args, env=installed.child_env(), creationflags=subprocess.CREATE_NO_WINDOW)     # (see child_env)
     ctypes.WinDLL("user32").AllowSetForegroundWindow(proc.pid)        # (you started AutoKit, so its window may be in front)
     return proc
