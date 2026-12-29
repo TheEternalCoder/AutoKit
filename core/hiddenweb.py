@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -200,22 +201,23 @@ def _started(pid) -> int | None:
         return None
 
 
-def _alive(pid) -> bool:
-    """Does this process still run?"""
+def _alive(pid) -> bool | None:
+    """Does this process still run? None: Windows does not tell it (the process belongs to another account:
+    when AutoKit runs as administrator with Windows' Administrator protection, Edge runs as you)."""
     if not pid:
         return False
     try:
         if sys.platform == "win32":
             import ctypes
             from ctypes import wintypes
-            k = ctypes.WinDLL("kernel32")
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
             k.OpenProcess.restype = wintypes.HANDLE
             k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
             k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
             k.CloseHandle.argtypes = (wintypes.HANDLE,)
             h = k.OpenProcess(0x1000, False, int(pid))
             if not h:
-                return False
+                return None if ctypes.get_last_error() == 5 else False         # (5: ERROR_ACCESS_DENIED)
             try:
                 code = wintypes.DWORD()
                 return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259     # (STILL_ACTIVE)
@@ -257,6 +259,7 @@ def _end(pid) -> None:
 
 
 def _wait_end(pid, seconds: float) -> bool:
+    """Waits until the process ends. (When Windows does not tell whether it runs, it does not wait.)"""
     end = time.monotonic() + seconds
     while _alive(pid):
         if time.monotonic() > end:
@@ -344,8 +347,11 @@ def _owner_runs(folder: Path) -> bool | None:
         pid, started = int(note["pid"]), note.get("started")
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if not _alive(pid):
+    state = _alive(pid)
+    if state is False:
         return False
+    if state is None:
+        return True                                    # (Windows does not tell it: it stays)
     return started is None or _started(pid) in (None, started)
 
 
@@ -362,6 +368,23 @@ def _age(folder: Path) -> float:
         return 0.0
 
 
+def _new_folder() -> Path:
+    """A new folder for a hidden Edge, in the temporary folder. Not tempfile.mkdtemp(): on Windows its folder
+    is only for the account that makes it, and when AutoKit runs as administrator with Windows' Administrator
+    protection, that is another account than the one Edge starts itself again as (Edge does not run as
+    administrator): that Edge could not use its folder. This folder gets the rights of the temporary folder
+    (you and the administrators)."""
+    base = Path(tempfile.gettempdir())
+    for _ in range(50):
+        folder = base / (PREFIX + secrets.token_hex(4))
+        try:
+            folder.mkdir(mode=0o777 if sys.platform == "win32" else 0o700)
+            return folder
+        except FileExistsError:
+            continue
+    raise FileExistsError(str(base / PREFIX))
+
+
 def _delete(folder: Path, tries: int = 10) -> bool:
     """Deletes the folder (Edge may still hold its files for a moment). True if it is gone."""
     for _ in range(tries):
@@ -372,37 +395,39 @@ def _delete(folder: Path, tries: int = 10) -> bool:
     return False
 
 
-def close_leftover(folder: Path) -> bool:
-    """Closes a hidden Edge that was left over, and deletes its folder. True if the folder is gone."""
+def close_leftover(folder: Path, quick: bool = False) -> bool:
+    """Closes a hidden Edge that was left over, and deletes its folder. True if the folder is gone.
+    quick: shorter waits (when AutoKit closes)."""
     pid, cdp = None, None
     try:
         lines = (folder / "DevToolsActivePort").read_text().split()
-        cdp = _CDP(f"ws://127.0.0.1:{int(lines[0])}{lines[1]}", timeout=3)
+        cdp = _CDP(f"ws://127.0.0.1:{int(lines[0])}{lines[1]}", timeout=1 if quick else 3)
     except (OSError, ValueError, IndexError, WebError):
         cdp = None
     if cdp is not None:
         try:
             pid = _browser_pid(cdp)
-            cdp.call("Browser.close", timeout=3)
+            cdp.call("Browser.close", timeout=1 if quick else 3)
         except WebError:
             pass
         finally:
             cdp.close()
     pid = pid or _edge_of(folder)
-    if pid and not _wait_end(pid, 4):
+    if pid and not _wait_end(pid, 1 if quick else 4):
         _end(pid)
-        _wait_end(pid, 3)
-    gone = _delete(folder, 5)
+        _wait_end(pid, 0.5 if quick else 3)
+    gone = _delete(folder, 2 if quick else 5)
     if gone:
         _MINE.discard(folder)
         log.info("A hidden browser that was left over is closed")
     return gone
 
 
-def clean_leftovers(mine: bool = False) -> int:
+def clean_leftovers(mine: bool = False, budget: float | None = None) -> int:
     """Closes the hidden browsers that were left over: mine=False: those of an AutoKit that is gone (it
-    crashed) or of an older AutoKit; mine=True: this AutoKit's own (when it closes). How many it closed."""
-    n = 0
+    crashed) or of an older AutoKit; mine=True: this AutoKit's own (when it closes). budget: at most so many
+    seconds (the rest waits for the next start). How many it closed."""
+    n, end = 0, (None if budget is None else time.monotonic() + budget)
     if mine:
         folders = [p for p in list(_MINE) if p.exists()]
         _MINE.intersection_update(folders)
@@ -412,12 +437,14 @@ def clean_leftovers(mine: bool = False) -> int:
         except OSError:
             folders = []
     for p in folders:
+        if end is not None and time.monotonic() > end:
+            break
         if not mine:
             owner = _owner_runs(p)
             if owner or (owner is None and _age(p) < 60):
                 continue                            # (another AutoKit's, or it is just being made)
         try:
-            n += close_leftover(p)
+            n += close_leftover(p, quick=end is not None)
         except Exception:
             log.exception("A hidden browser that was left over could not be closed")
     return n
@@ -427,11 +454,15 @@ class Browser:
     """The hidden Edge (one process, with tabs)."""
     told = False                                       # (the log has the compatibility settings already)
 
-    def __init__(self, exe=None, start_timeout: float = 25.0):
+    def __init__(self, exe=None, start_timeout: float = 25.0, stop: threading.Event | None = None):
         self.exe = exe or find_browser()
         if not self.exe:
             raise WebError("Microsoft Edge was not found (it comes with Windows 10 and 11).")
-        self.folder = Path(tempfile.mkdtemp(prefix=PREFIX))
+        self.stop = stop                                   # (set when AutoKit closes: a start stops at once)
+        try:
+            self.folder = _new_folder()
+        except OSError as exc:
+            raise WebError(f"The hidden browser could not make its folder ({type(exc).__name__}).") from None
         _MINE.add(self.folder)
         _mark(self.folder)
         self.pid, self.again, self.context, self.proc = None, False, None, None
@@ -490,6 +521,9 @@ class Browser:
             if code not in (None, 0) and time.monotonic() - ended > 5:
                 self.close()                           # (it stopped with an error, and no other Edge came)
                 raise WebError(f"The hidden browser stopped right after its start (code {code}).")
+            if self.stop is not None and self.stop.is_set():
+                self.close()
+                raise WebError("AutoKit is closing.")
             if time.monotonic() > end:
                 self.close()
                 if not self.again:
@@ -504,7 +538,7 @@ class Browser:
         if cdp is None or not cdp.alive:
             return False
         if self.again:                                 # (the Edge that started itself once more)
-            return self.pid is None or _alive(self.pid)
+            return self.pid is None or _alive(self.pid) is not False
         return self.proc.poll() is None
 
     def close(self) -> None:
@@ -900,17 +934,28 @@ class Web:
             b.close()
             self._changed()
 
-    def shutdown(self) -> None:
+    def shutdown(self, wait: float = 3.0) -> None:
+        """AutoKit closes: the hidden browser closes, and this AutoKit's left-over ones (an Edge that started
+        itself once more too late). It waits at most `wait` seconds, so that AutoKit's end is never stuck (a
+        browser that is just starting stops at once); what is not closed then is closed at the next start."""
         self._stop.set()
-        self.close()
-        clean_leftovers(mine=True)               # (an Edge that started itself once more too late)
+
+        def end():
+            try:
+                self.close()
+                clean_leftovers(mine=True, budget=1.5)
+            except Exception:
+                log.exception("The hidden browser could not close")
+        t = threading.Thread(target=end, name="hidden-web-end", daemon=True)
+        t.start()
+        t.join(wait)
 
     def _start(self) -> None:
         old = self._browser
         if old is not None:
             old.close()
         self._tabs = {}
-        self._browser = Browser(self.exe)
+        self._browser = Browser(self.exe, stop=self._stop)
         threading.Thread(target=self._watch, args=(self._browser,), name="hidden-web-idle", daemon=True).start()
         self._changed()
 

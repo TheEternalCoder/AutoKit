@@ -3,6 +3,20 @@ AutoKit - the history of version 2
 Version 2 was built stage by stage, each one tested on a real Windows PC with the
 self-test. This is what each stage added (newest first). The guide is in Guide.txt.
 
+V2.5.2 - THE WEB PAGE ALSO WHEN AUTOKIT RUNS AS ADMINISTRATOR
+FIXED
+ * With Windows' Administrator protection, the Web page of an AutoKit that runs as
+   administrator said "Edge started itself once more, but it did not answer in 25 seconds".
+   Edge starts itself again as you (not as administrator), and with Administrator
+   protection the administrator is another account, which had made the browser's
+   temporary folder only for itself. Now that folder has the rights of your temporary
+   folder, so Edge can use it.
+ * Closing AutoKit while the hidden browser was still starting could show "AutoKit
+   stopped: The app did not answer within 5 s". Now a start stops at once when AutoKit
+   closes, and AutoKit's end never waits long for the hidden browser.
+CHANGED
+ * The README tells new users what AutoKit does, not what changed in older versions.
+
 V2.5.1 - THE HIDDEN BROWSER STARTS ON EVERY PC
 FIXED
  * On some PCs the Web page said "The hidden browser stopped right after its start (code

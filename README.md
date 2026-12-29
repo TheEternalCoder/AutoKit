@@ -20,7 +20,7 @@
 
 | | The app | The source code (Python) |
 |---|---|---|
-| **AutoKit V2.5.1** (the newest) | [AutoKit_V2.5.1_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.1/AutoKit_V2.5.1_App.exe) | [AutoKit_V2.5.1_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.1/AutoKit_V2.5.1_Source.zip) |
+| **AutoKit V2.5.2** (the newest) | [AutoKit_V2.5.2_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.2/AutoKit_V2.5.2_App.exe) | [AutoKit_V2.5.2_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.2/AutoKit_V2.5.2_Source.zip) |
 | **AutoKit V1 basic** (small and simple) | [AutoKit_V1_Basic_App.exe](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.0/AutoKit_V1_Basic_App.exe) | [AutoKit_V1_Basic_Source.zip](https://github.com/TheEternalCoder/AutoKit/releases/download/v2.5.0/AutoKit_V1_Basic_Source.zip) |
 
 Needs **Windows 10 or 11**. Double-click the file and click **Install**; after a few seconds AutoKit opens. It needs no
@@ -62,13 +62,11 @@ Also: AFK mode (work only while your game is in front), profiles and macros as f
 of everything in one file, updates with one click, a start with Windows (if you want), a list of games where AutoKit stays off, 6 themes and 7 accent colors, a tray icon, stats with a chart, a first-run tour, and a
 self-test that checks the whole app on your own PC with the real mouse and keyboard.
 
-**New in V2.2:** AutoKit is installed like any other app and opens in half a second (before: 3), it has its own uninstall window, your macro has
-more than twice as much room (and a full-size button), Windows' own Save and Share windows, files that open with a double-click,
-and a sidebar that gets small with one click (only the icons). **V2.2.2** adds Save and Load a backup, updates with one click, Start with
-Windows, and what AutoKit opens comes to the front. **V2.3** reads the messages of your Discord server and has macro commands for
-(nearly) everything the app can do. **V2.4** adds the Web page: a hidden web browser for your macros and detectors. **V2.5** adds
-the text finder (Windows' own text reader), pictures of the screen or a website for detectors and macros, and more for websites.
-The whole list is in [CHANGES.txt](CHANGES.txt).
+**It works like any other Windows app:** it installs and uninstalls in a few seconds (with its own uninstall window), opens in
+half a second, uses Windows' own Save and Share windows, and its files open with a double-click. The sidebar gets small with one
+click (only the icons), and what AutoKit opens comes to the front. It can also read the messages of your Discord server, find a text
+on the screen with the text reader that is part of Windows, take pictures of the screen or a website for your detectors and
+macros, and its macros have commands for (nearly) everything the app can do. What changed in each version: [CHANGES.txt](CHANGES.txt).
 
 <p align="center">
   <img src="screenshots/macro.png" width="49%" alt="The Macro page">

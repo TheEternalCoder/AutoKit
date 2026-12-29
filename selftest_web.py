@@ -3476,6 +3476,16 @@ def v21_tests(window, ctl, kb, ms, keyboard, mouse, tap, target, status, setup):
             check("the pages of the hidden browser are private (like InPrivate)",
                   browser.context is not None and bool(mine) and mine[0].get("browserContextId") == browser.context,
                   f"context: {browser.context} | Edge started itself once more: {browser.again}")
+            if sys.platform == "win32" and shutil.which("icacls"):    # (V2.5.2: for Edge when AutoKit runs as administrator)
+                folder = hiddenweb._new_folder()
+                try:
+                    out = subprocess.run(["icacls", str(folder)], capture_output=True, text=True,
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout or ""
+                finally:
+                    shutil.rmtree(folder, ignore_errors=True)
+                check("the hidden browser's folder has the rights of the temporary folder (for an Edge that "
+                      "starts itself again as you when AutoKit runs as administrator)", "(I)" in out,
+                      f"inherited rights: {out.count('(I)')}")
         finally:
             hiddenweb._age = age
             ctl.web.close()
